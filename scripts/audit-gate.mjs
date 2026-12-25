@@ -254,7 +254,7 @@ assert(
   "macOS AppController: group turn entry swaps to dedicated group view under PoC flag"
 );
 assert(
-  macApp.includes("for accId in museIds {\n        if let entry = groupTurnView(forAccountId: accId) {") &&
+  macApp.includes("guard let entry = groupTurnView(forAccountId: accId) else { continue }") &&
     macApp.includes("let entry = groupTurnView(forAccountId: sender.id)") &&
     macApp.includes("let prevEntry = groupTurnView(forAccountId: prevSender.id)") &&
     macApp.includes("let wv = groupTurnView(forAccountId: member.key.id)?.webView") &&
@@ -288,16 +288,19 @@ assert(
   "macOS AppController: plugin sync (auto-approve toggle) reaches dedicated group views"
 );
 assert(
-  macApp.includes("strictGuard: POC_GROUP_WEBVIEW_ENABLED && isMuseTarget") &&
-    macApp.includes("cancelPendingGroupJobs: POC_GROUP_WEBVIEW_ENABLED") &&
-    macApp.includes("invalidateAccountSession(id)"),
+  macApp.includes("strictGuard: pocMuseMember") &&
+    macApp.includes("cancelJobIds: [info.jobId]") &&
+    macApp.includes("invalidateAccountSession(id)") &&
+    macApp.includes("let maybeSubmitted"),
   "macOS AppController: PoC strict send guard, pending-job cancellation and session invalidation wired"
 );
 const macScriptsGuard = read("macos/Sources/MuseScripts.swift");
 assert(
   macScriptsGuard.includes("window.__museCancelGroupJobs") &&
     macScriptsGuard.includes("submitBlockedReason") &&
-    macScriptsGuard.includes("jobRec.submitted = true"),
+    macScriptsGuard.includes("jobRec.submitted = true") &&
+    macScriptsGuard.includes("wrong_host") &&
+    macScriptsGuard.includes("route_changed"),
   "macOS MuseScripts: strict guard revokes pending submits and submits at most once per job"
 );
 

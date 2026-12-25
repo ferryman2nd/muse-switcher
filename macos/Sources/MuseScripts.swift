@@ -2273,6 +2273,10 @@ enum MuseScripts {
         if (strictGuard && authInvalidNow()) {
           return JSON.stringify({ ok: false, status: 'logged_out', error: '该账号登录态已失效，请前往重新登录' });
         }
+        const strictHost = (location.hostname || '').toLowerCase();
+        if (strictGuard && !(strictHost === 'muse.ai' || strictHost.endsWith('.muse.ai'))) {
+          return JSON.stringify({ ok: false, status: 'wrong_host', error: '专用视图不在 Muse 站点，已阻止发送' });
+        }
         const host = (location.hostname || '').toLowerCase();
         const path = (location.pathname || '').toLowerCase();
         const isVis = (el, minW = 16, minH = 12) => {
@@ -2597,9 +2601,12 @@ enum MuseScripts {
           // empty so the already-rendered final after the anchor can be
           // sampled (anchor slicing excludes the prompt itself), and seed
           // the manager-preserved candidate.
-          const recoverAnchorInDom = preserveExistingJob
-            || baselineMarkerCount >= 1
-            || (promptNeedle && baselineNeedleCount >= 1 && promptHead && baselineHeadCount >= 1);
+          const recoverAnchorInDom = strictGuard
+            ? (preserveExistingJob
+                || (promptNeedle && baselineNeedleCount >= 1 && promptHead && baselineHeadCount >= 1))
+            : (preserveExistingJob
+                || baselineMarkerCount >= 1
+                || (promptNeedle && baselineNeedleCount >= 1 && promptHead && baselineHeadCount >= 1));
           if (!recoverAnchorInDom) {
             delete window.__museGroupJobs[jobId];
             return JSON.stringify({ ok: false, status: 'recover_anchor_not_found', stage: 'dedupe', error: '導回後未確認本輪 prompt anchor' });
@@ -2623,10 +2630,21 @@ enum MuseScripts {
             jobRec.lastChangedAt = Date.now();
             jobRec.lockedThreadPath = /\/(?:c|chat|thread|s)\/(?:new|new-chat|new_chat|create|draft|undefined|null)(?:\/|$)/i.test(location.pathname || '') ? '' : (location.pathname || '');
           }
+          if (strictGuard) jobRec.submitted = true;
           return JSON.stringify({ ok: true, status: 'already_sent', stage: 'dedupe', error: '', recovered: true });
         }
 
         const normPath = (v) => { const t = String(v || '').replace(/\/+$/, ''); return t || '/'; };
+        const threadIdOf = (v) => {
+          const m = String(v || '').match(/^\/(?:thread|c|chat|s)\/([^/]+)/);
+          if (!m) return '';
+          return /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(m[1]) ? '' : m[1];
+        };
+        const routeMatches = (cur, target) => {
+          if (normPath(cur) === normPath(target)) return true;
+          const a = threadIdOf(cur); const b = threadIdOf(target);
+          return Boolean(a && b && a === b);
+        };
         const submitBlockedReason = () => {
           if (!strictGuard) return '';
           if (jobRec.cancelled) return 'cancelled';
@@ -2634,7 +2652,7 @@ enum MuseScripts {
           if (sessionGen <= (window.__museInvalidatedThroughGen || 0) && (window.__museInvalidatedThroughGen !== undefined)) return 'cancelled';
           if (authInvalidNow()) return 'logged_out';
           const targetPath = expectedPath || jobRec.startPath || '';
-          if (targetPath && normPath(location.pathname || '') !== normPath(targetPath)) return 'route_changed';
+          if (targetPath && !routeMatches(location.pathname || '', targetPath)) return 'route_changed';
           if (!composer.isConnected) return 'composer_gone';
           return '';
         };
@@ -2832,8 +2850,10 @@ enum MuseScripts {
 """#.replacingOccurrences(of: "__PAYLOAD__", with: payloadJson)
   }
 
-  static func buildStopGroupWebViewJs(adapter: SiteAdapterConfig, cancelPendingGroupJobs: Bool = false) -> String {
+  static func buildStopGroupWebViewJs(adapter: SiteAdapterConfig, cancelPendingGroupJobs: Bool = false, cancelJobIds: [String] = [], expectedPath: String = "", sessionGen: Int = -1) -> String {
     let aJson = jsonString(adapter)
+    let jobIdsJson = jsonString(cancelJobIds)
+    let expectedPathJson = jsonString(expectedPath)
     return """
     (() => {
       try {
@@ -2841,8 +2861,18 @@ enum MuseScripts {
         // PoC: stopping also revokes any not-yet-submitted group job in this
         // view, so a delayed submit cannot fire after the stop (P05).
         let cancelledJobs = 0;
+        const cancelJobIds = \(jobIdsJson);
+        const expectedPath = \(expectedPathJson);
+        const sessionGen = \(sessionGen);
         if (\(cancelPendingGroupJobs ? "true" : "false")) {
-          if (typeof window.__museCancelGroupJobs === 'function') {
+          if (Array.isArray(cancelJobIds) && cancelJobIds.length > 0) {
+            // Targeted: revoke only the corresponding job(s), never a new
+            // task that reused this view/account after the old one ended.
+            for (const id of cancelJobIds) {
+              const j = (window.__museGroupJobs || {})[id];
+              if (j && !j.submitted) { j.cancelled = true; cancelledJobs++; }
+            }
+          } else if (typeof window.__museCancelGroupJobs === 'function') {
             cancelledJobs = window.__museCancelGroupJobs() || 0;
           } else {
             for (const id of Object.keys(window.__museGroupJobs || {})) {
@@ -2850,6 +2880,23 @@ enum MuseScripts {
               if (j && !j.submitted) { j.cancelled = true; cancelledJobs++; }
             }
           }
+        }
+        // Clicking the page stop button requires confirming this is still
+        // the target side chat in the same session; otherwise only local
+        // collection stops (pending job already revoked above).
+        const threadIdOf = (v) => {
+          const m = String(v || '').match(/^\/(?:thread|c|chat|s)\/([^/]+)/);
+          if (!m) return '';
+          return /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(m[1]) ? '' : m[1];
+        };
+        const routeOk = !expectedPath
+          || (location.pathname || '') === expectedPath
+          || Boolean(threadIdOf(location.pathname || '') && threadIdOf(location.pathname || '') === threadIdOf(expectedPath));
+        const sessionOk = sessionGen < 0
+          || window.__museInvalidatedThroughGen === undefined
+          || sessionGen > window.__museInvalidatedThroughGen;
+        if (!routeOk || !sessionOk) {
+          return JSON.stringify({ clicked: false, cancelledJobs, blocked: !routeOk ? 'route_changed' : 'session_invalidated' });
         }
         const isVis = (el) => {
           if (!el || !el.isConnected) return false;

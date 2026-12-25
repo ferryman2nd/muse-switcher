@@ -23,7 +23,10 @@ function extractSendJs(): string {
   return swift.slice(open + 'return #"""'.length, close);
 }
 
-function extractStopJs(cancelPending: boolean): string {
+function extractStopJs(
+  cancelPending: boolean,
+  opts: { cancelJobIds?: string[]; expectedPath?: string; sessionGen?: number } = {}
+): string {
   const start = swift.indexOf("static func buildStopGroupWebViewJs");
   assert.ok(start >= 0, "buildStopGroupWebViewJs present");
   const open = swift.indexOf('return """', start);
@@ -35,7 +38,10 @@ function extractStopJs(cancelPending: boolean): string {
     .replace(
       '\\(cancelPendingGroupJobs ? "true" : "false")',
       cancelPending ? "true" : "false"
-    );
+    )
+    .replace("\\(jobIdsJson)", JSON.stringify(opts.cancelJobIds ?? []))
+    .replace("\\(expectedPathJson)", JSON.stringify(opts.expectedPath ?? ""))
+    .replace("\\(sessionGen)", String(opts.sessionGen ?? -1));
 }
 
 const adapter = {
@@ -139,6 +145,7 @@ function makeWorld() {
   };
   column.querySelectorAll = () => [];
 
+  let pageText = "";
   const timers: Array<{ at: number; fn: () => void }> = [];
   let now = 0;
   const location = { hostname: "muse.ai", pathname: "/thread/side", href: "https://muse.ai/thread/side" };
@@ -159,7 +166,14 @@ function makeWorld() {
       return null;
     },
     createTreeWalker() {
-      return { nextNode: () => null };
+      let yielded = false;
+      return {
+        nextNode: () => {
+          if (yielded || !pageText) return null;
+          yielded = true;
+          return { nodeValue: pageText, parentElement: column };
+        },
+      };
     },
     createElement() {
       return makeEl("div", { width: 10, height: 10 });
@@ -240,15 +254,20 @@ function makeWorld() {
     return JSON.parse(vm.runInContext(code, sandbox) as string);
   };
 
-  const runStop = (cancelPending = true) =>
-    JSON.parse(vm.runInContext(extractStopJs(cancelPending), sandbox) as string);
+  const runStop = (
+    cancelPending = true,
+    opts: { cancelJobIds?: string[]; expectedPath?: string; sessionGen?: number } = {}
+  ) => JSON.parse(vm.runInContext(extractStopJs(cancelPending, opts), sandbox) as string);
 
   const flush = async () => {
     await Promise.resolve();
     await Promise.resolve();
   };
 
-  return { sandbox, composer, sendBtn, stopBtn, location, advance, runSend, runStop, flush };
+  return {
+    sandbox, composer, sendBtn, stopBtn, location, advance, runSend, runStop, flush,
+    setPageText: (t: string) => { pageText = t; },
+  };
 }
 
 const attachment = [
@@ -324,6 +343,79 @@ describe("PoC strict group send guard", () => {
     assert.equal(again.status, "already_sent");
     await w.flush();
     w.advance(600);
+    assert.equal(w.sendBtn.clicks, 1);
+  });
+
+  it("strict guard blocks a non-Muse host with zero injection", async () => {
+    const w = makeWorld();
+    w.location.hostname = "example.com";
+    const res = w.runSend();
+    assert.equal(res.ok, false);
+    assert.equal(res.status, "wrong_host");
+    assert.equal(w.composer.value, "");
+    await w.flush();
+    w.advance(600);
+    assert.equal(w.sendBtn.clicks, 0);
+  });
+
+  it("recover after reload rejects old Q&A sharing only the generic footer", async () => {
+    const w = makeWorld();
+    const footer = "（请直接回答「当前问题」，不要复述上方方括号标题）";
+    w.setPageText(`上一轮问题标题\n旧的具体内容 abc\n${footer}\n旧回答`);
+    const res = w.runSend({
+      recoverOnly: true,
+      promptText: `本轮问题标题\n本轮具体内容 xyz\n${footer}`,
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.status, "recover_anchor_not_found");
+  });
+
+  it("recover with this round's anchor marks submitted; resend never clicks", async () => {
+    const w = makeWorld();
+    const footer = "（请直接回答「当前问题」，不要复述上方方括号标题）";
+    const prompt = `本轮问题标题\n本轮具体内容 xyz\n${footer}`;
+    w.setPageText(`${prompt}\n仍在发送中`);
+    w.composer.value = prompt;
+    const rec = w.runSend({ recoverOnly: true, promptText: prompt });
+    assert.equal(rec.status, "already_sent");
+    const again = w.runSend({ promptText: prompt });
+    assert.equal(again.status, "already_sent");
+    await w.flush();
+    w.advance(600);
+    assert.equal(w.sendBtn.clicks, 0);
+  });
+
+  it("targeted stop revokes only the listed job", async () => {
+    const w = makeWorld();
+    w.sandbox.__museGroupJobs = {
+      job_old: { submitted: false, cancelled: false },
+      job_new: { submitted: false, cancelled: false },
+    };
+    const stop = w.runStop(true, { cancelJobIds: ["job_old"], expectedPath: "/thread/side", sessionGen: 0 });
+    assert.equal(stop.cancelledJobs, 1);
+    assert.equal(w.sandbox.__museGroupJobs.job_old.cancelled, true);
+    assert.equal(w.sandbox.__museGroupJobs.job_new.cancelled, false);
+    assert.equal(stop.clicked, true);
+  });
+
+  it("stop on a changed route revokes the job but does not click stop", async () => {
+    const w = makeWorld();
+    w.sandbox.__museGroupJobs = { job_old: { submitted: false, cancelled: false } };
+    w.location.pathname = "/";
+    const stop = w.runStop(true, { cancelJobIds: ["job_old"], expectedPath: "/thread/side", sessionGen: 0 });
+    assert.equal(stop.clicked, false);
+    assert.equal(stop.blocked, "route_changed");
+    assert.equal(w.stopBtn.clicks, 0);
+    assert.equal(w.sandbox.__museGroupJobs.job_old.cancelled, true);
+  });
+
+  it("same thread id under /c/ matches expected /thread/ route", async () => {
+    const w = makeWorld();
+    w.location.pathname = "/c/side";
+    const res = w.runSend({ expectedPath: "/thread/side" });
+    assert.equal(res.ok, true);
+    await w.flush();
+    w.advance(100);
     assert.equal(w.sendBtn.clicks, 1);
   });
 
