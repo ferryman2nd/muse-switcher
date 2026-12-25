@@ -5265,6 +5265,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
     guard !isCancelled(),
           let g = store.groupChats.first(where: { $0.id == groupId }) else { return nil }
+    activeGroupJobByMsg.removeValue(forKey: msgId)
     let busyKey = member.key.keyId
     retainGroupMember(busyKey)
     layoutWebViews()
@@ -5689,6 +5690,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           if mismatchSinceMs == nil { mismatchSinceMs = nowTs }
           let mismatchMs = Int(max(0, nowTs - (mismatchSinceMs ?? nowTs)))
           if GroupThreadHelper.mismatchPreservedDone(mismatchMs: mismatchMs, candidateLen: lastRealText.count) {
+            if isCancelled() { return nil }
             usageTracker.recordMuseTurn(accountId: member.key.id, alias: member.alias, inputText: prompts.combinedWebPrompt, outputText: lastRealText)
             updateMsg(groupId: groupId, msgId: msgId, status: "done", content: lastRealText, error: .some(nil), persist: true, expectedMsgGen: expectedMsgGen)
             return lastRealText
