@@ -4853,6 +4853,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let promptText = effectiveGroupPrompt(content: userContent, quote: origUser?.quote, hasAttachments: !attachments.isEmpty)
     let alias = store.groupChats[gIdx].messages[mIdx].senderName
     let autoCh = store.groupChats[gIdx].messages[mIdx].autoRoutedChannel
+    if POC_GROUP_WEBVIEW_ENABLED, sender.kind == "muse", let entry = groupTurnView(forAccountId: sender.id),
+       let stopJs = targetedGroupStopJs(groupId: groupId, messageId: messageId, accountId: sender.id, entry: entry) {
+      entry.webView.evaluateJavaScript(stopJs, completionHandler: nil)
+    }
     let nextMsgGen = (messageTurnGen[messageId] ?? 0) + 1
     messageTurnGen[messageId] = nextMsgGen
     activeGroupJobByMsg.removeValue(forKey: messageId)
@@ -4897,8 +4901,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let attachments = origUser?.attachments ?? []
     guard !userContent.isEmpty || !attachments.isEmpty else { throw AppError("缺少原始提问") }
     let promptText = effectiveGroupPrompt(content: userContent, quote: origUser?.quote, hasAttachments: !attachments.isEmpty)
-    let nextMsgGen = (messageTurnGen[messageId] ?? 0) + 1
-    messageTurnGen[messageId] = nextMsgGen
     let prevStopTarget: (WarmMuseView, String)? = {
       guard let prevSender = store.groupChats[gIdx].messages[mIdx].sender,
             prevSender.kind == "muse",
@@ -4906,6 +4908,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             let stopJs = targetedGroupStopJs(groupId: groupId, messageId: messageId, accountId: prevSender.id, entry: prevEntry) else { return nil }
       return (prevEntry, stopJs)
     }()
+    let nextMsgGen = (messageTurnGen[messageId] ?? 0) + 1
+    messageTurnGen[messageId] = nextMsgGen
     activeGroupJobByMsg.removeValue(forKey: messageId)
     let newKey = MemberKey(kind: "muse", id: targetAcc.id)
     store.groupChats[gIdx].messages[mIdx].sender = newKey
@@ -5173,7 +5177,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return out
   }
 
-  private func runA2aChain(groupId: String, member: EligibleMember, msgId: String, rawContent: String, hopDepth: Int, visited: [MemberKey], autoCh: String?, attachments: [GroupChatAttachment], expectedGen: Int, expectedMsgGen: Int = 0) async {
+  private func runA2aChain(groupId: String, member: EligibleMember, msgId: String, rawContent: String, hopDepth: Int, visited: [MemberKey], autoCh: String?, attachments: [GroupChatAttachment], expectedGen: Int, expectedMsgGen: Int) async {
     guard !isGroupRunCancelled(groupId, expectedGen: expectedGen),
           let res = await runMemberTurnWithFailover(groupId: groupId, member: member, msgId: msgId, rawContent: rawContent, stageInstr: nil, hopDepth: hopDepth, autoCh: autoCh, attachments: attachments, expectedGen: expectedGen, expectedMsgGen: expectedMsgGen),
           !isGroupRunCancelled(groupId, expectedGen: expectedGen),
@@ -5202,8 +5206,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
-  private func runMemberTurnWithFailover(groupId: String, member: EligibleMember, msgId: String, rawContent: String, stageInstr: String?, hopDepth: Int, autoCh: String?, attachments: [GroupChatAttachment], expectedGen: Int, expectedMsgGen: Int? = nil) async -> (member: EligibleMember, reply: String)? {
-    let msgGen = expectedMsgGen ?? (messageTurnGen[msgId] ?? 0)
+  private func runMemberTurnWithFailover(groupId: String, member: EligibleMember, msgId: String, rawContent: String, stageInstr: String?, hopDepth: Int, autoCh: String?, attachments: [GroupChatAttachment], expectedGen: Int, expectedMsgGen: Int) async -> (member: EligibleMember, reply: String)? {
+    let msgGen = expectedMsgGen
     if isMessageTurnCancelled(groupId, msgId: msgId, expectedGen: expectedGen, expectedMsgGen: msgGen) { return nil }
     if let reply = await runSingleMemberTurn(groupId: groupId, member: member, msgId: msgId, rawContent: rawContent, stageInstr: stageInstr, hopDepth: hopDepth, attachments: attachments, expectedGen: expectedGen, expectedMsgGen: msgGen) {
       if isMessageTurnCancelled(groupId, msgId: msgId, expectedGen: expectedGen, expectedMsgGen: msgGen) { return nil }
