@@ -4919,9 +4919,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     store.groupChats[gIdx].messages[mIdx].error = nil
     let snap = persistAndEmit()
     if let (prevEntry, stopJs) = prevStopTarget {
-      Task { @MainActor in
-        _ = try? await prevEntry.webView.evaluateJavaScript(stopJs)
-      }
+      prevEntry.webView.evaluateJavaScript(stopJs, completionHandler: nil)
     }
     let runGen = groupRunGen[groupId] ?? 0
     trackGroupTask(groupId: groupId) { [weak self] in
