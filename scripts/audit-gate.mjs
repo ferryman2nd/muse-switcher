@@ -311,6 +311,13 @@ assert(
   "macOS AppController: session invalidation marking is PoC-gated, placeholder path exact, targeted stop status-guarded"
 );
 
+assert(
+  macApp.includes("info.msgGen == (messageTurnGen[messageId] ?? 0)") &&
+    macApp.includes("expectedMsgGen: job.msgGen") &&
+    macApp.includes("expectedMsgGen: wj.msgGen"),
+  "macOS AppController: dispatch carries enqueue msgGen, targeted stop verifies job generation"
+);
+
 console.log(`[audit:gate] ${checks.length} passed, ${errors.length} failed.`);
 if (errors.length > 0) {
   for (const e of errors) console.error("  " + e);

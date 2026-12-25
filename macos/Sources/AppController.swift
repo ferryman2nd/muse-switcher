@@ -629,6 +629,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let accountId: String
     let expectedPath: String
     let sessionGen: Int
+    let msgGen: Int
   }
   private var activeGroupJobByMsg: [String: GroupJobInfo] = [:]
   private var accountErrors: [String: String] = [:]
@@ -1732,6 +1733,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return MuseScripts.buildStopGroupWebViewJs(adapter: adapter)
     }
     guard let info = activeGroupJobByMsg[messageId], info.accountId == accountId,
+          info.msgGen == (messageTurnGen[messageId] ?? 0),
           let g = store.groupChats.first(where: { $0.id == groupId }),
           let m = g.messages.first(where: { $0.id == messageId }),
           m.status == "queued" || m.status == "sending" || m.status == "streaming" else {
@@ -4740,7 +4742,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       attachments: attachments.isEmpty ? nil : attachments, quote: cleanQuote
     ))
 
-    var jobs: [(member: EligibleMember, msgId: String, autoCh: String?)] = []
+    var jobs: [(member: EligibleMember, msgId: String, autoCh: String?, msgGen: Int)] = []
     let total = dispatchList.count
     for (idx, item) in dispatchList.enumerated() {
       var stage: String? = nil
@@ -4759,7 +4761,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         content: "", createdAtMs: ts + Int64(idx + 1), status: "queued", targets: [],
         error: nil, stageLabel: stage, hopDepth: 0, autoRoutedChannel: item.autoChannel
       ))
-      jobs.append((item.member, mid, item.autoChannel))
+      jobs.append((item.member, mid, item.autoChannel, messageTurnGen[mid] ?? 0))
     }
     let snap = persistAndEmit()
     let runGen = groupRunGen[groupId] ?? 0
@@ -4791,7 +4793,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         trackGroupTask(groupId: groupId) { [weak self] in
           guard let self else { return }
           defer { if job.member.key.kind == "muse" { self.releaseGroupMember(job.member.key.keyId) } }
-          await self.runA2aChain(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: promptText, hopDepth: 0, visited: visited, autoCh: job.autoCh, attachments: attachments, expectedGen: runGen)
+          await self.runA2aChain(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: promptText, hopDepth: 0, visited: visited, autoCh: job.autoCh, attachments: attachments, expectedGen: runGen, expectedMsgGen: job.msgGen)
         }
       }
     } else {
@@ -4809,11 +4811,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
         var round1Replies: [(String, String)] = []
         var coldIdx = 0
-        let staggeredJobs: [(member: EligibleMember, msgId: String, autoCh: String?, delayMs: UInt64)] = jobs.map { job in
+        let staggeredJobs: [(member: EligibleMember, msgId: String, autoCh: String?, msgGen: Int, delayMs: UInt64)] = jobs.map { job in
           let isColdMuse = job.member.key.kind == "muse" && (self.groupTurnView(forAccountId: job.member.key.id)?.ready != true)
           let delayMs: UInt64 = isColdMuse ? UInt64(min(coldIdx * 450, 4500)) : 0
           if isColdMuse { coldIdx += 1 }
-          return (job.member, job.msgId, job.autoCh, delayMs)
+          return (job.member, job.msgId, job.autoCh, job.msgGen, delayMs)
         }
         await withTaskGroup(of: (String, String)?.self) { tg in
           for job in staggeredJobs {
@@ -4822,7 +4824,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
                 try? await Task.sleep(nanoseconds: job.delayMs * 1_000_000)
                 if self.isGroupRunCancelled(groupId, expectedGen: runGen) { return nil }
               }
-              if let res = await self.runMemberTurnWithFailover(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: promptText, stageInstr: nil, hopDepth: 0, autoCh: job.autoCh, attachments: attachments, expectedGen: runGen) {
+              if let res = await self.runMemberTurnWithFailover(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: promptText, stageInstr: nil, hopDepth: 0, autoCh: job.autoCh, attachments: attachments, expectedGen: runGen, expectedMsgGen: job.msgGen) {
                 return (res.member.alias, res.reply)
               }
               return nil
@@ -4940,7 +4942,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private func runCommanderPipeline(
     groupId: String,
     rawContent: String,
-    jobs: [(member: EligibleMember, msgId: String, autoCh: String?)],
+    jobs: [(member: EligibleMember, msgId: String, autoCh: String?, msgGen: Int)],
     attachments: [GroupChatAttachment],
     expectedGen: Int
   ) async -> [(String, String)] {
@@ -4964,7 +4966,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       hopDepth: 0,
       autoCh: commanderJob.autoCh,
       attachments: attachments,
-      expectedGen: expectedGen
+      expectedGen: expectedGen,
+      expectedMsgGen: commanderJob.msgGen
     ) else {
       if !isGroupRunCancelled(groupId, expectedGen: expectedGen) {
         for rest in workerJobs { updateMsg(groupId: groupId, msgId: rest.msgId, status: "error", error: .some("指挥官派活失败，专家任务已跳过"), persist: true) }
@@ -5001,7 +5004,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             try? await Task.sleep(nanoseconds: staggerMs * 1_000_000)
             if self.isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
           }
-          if let res = await self.runMemberTurnWithFailover(groupId: groupId, member: wj.member, msgId: wj.msgId, rawContent: rawContent, stageInstr: execInstr, hopDepth: 0, autoCh: wj.autoCh, attachments: workerAttachments, expectedGen: expectedGen) {
+          if let res = await self.runMemberTurnWithFailover(groupId: groupId, member: wj.member, msgId: wj.msgId, rawContent: rawContent, stageInstr: execInstr, hopDepth: 0, autoCh: wj.autoCh, attachments: workerAttachments, expectedGen: expectedGen, expectedMsgGen: wj.msgGen) {
             let genMedia = await self.captureRelayAttachments(from: res.member, expectedMsgId: wj.msgId)
             return (res.member.alias, res.reply, genMedia)
           }
@@ -5041,7 +5044,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       planText: planRes.reply,
       workerResults: workerResults
     )
-    if let synthRes = await runMemberTurnWithFailover(groupId: groupId, member: planRes.member, msgId: synthMsgId, rawContent: rawContent, stageInstr: synthInstr, hopDepth: 0, autoCh: commanderJob.autoCh, attachments: synthAttachments, expectedGen: expectedGen) {
+    if let synthRes = await runMemberTurnWithFailover(groupId: groupId, member: planRes.member, msgId: synthMsgId, rawContent: rawContent, stageInstr: synthInstr, hopDepth: 0, autoCh: commanderJob.autoCh, attachments: synthAttachments, expectedGen: expectedGen, expectedMsgGen: messageTurnGen[synthMsgId] ?? 0) {
       allReplies.append((synthRes.member.alias, synthRes.reply))
     }
     return allReplies
@@ -5060,7 +5063,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     for roundIdx in 2...totalRounds {
       guard !isGroupRunCancelled(groupId, expectedGen: expectedGen), !prevReplies.isEmpty else { break }
       guard let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }) else { break }
-      var roundJobs: [(member: EligibleMember, msgId: String, autoCh: String?)] = []
+      var roundJobs: [(member: EligibleMember, msgId: String, autoCh: String?, msgGen: Int)] = []
       let baseTs = nowMs()
       for (i, p) in participants.enumerated() {
         let mid = UUID().uuidString.lowercased()
@@ -5069,7 +5072,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           content: "", createdAtMs: baseTs + Int64(i), status: "queued", targets: [], error: nil,
           stageLabel: "托管讨论 \(roundIdx)/\(totalRounds)", hopDepth: 0, autoRoutedChannel: p.autoCh
         ))
-        roundJobs.append((p.member, mid, p.autoCh))
+        roundJobs.append((p.member, mid, p.autoCh, messageTurnGen[mid] ?? 0))
       }
       persistAndEmit()
 
@@ -5082,7 +5085,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         for job in roundJobs {
           let instr = buildDiscussionRoundInstruction(roundIndex: roundIdx, totalRounds: totalRounds, memberAlias: job.member.alias, prevRoundReplies: prevReplies)
           tg.addTask { @MainActor in
-            if let res = await self.runMemberTurnWithFailover(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: rawContent, stageInstr: instr, hopDepth: 0, autoCh: job.autoCh, attachments: [], expectedGen: expectedGen) {
+            if let res = await self.runMemberTurnWithFailover(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: rawContent, stageInstr: instr, hopDepth: 0, autoCh: job.autoCh, attachments: [], expectedGen: expectedGen, expectedMsgGen: job.msgGen) {
               return (res.member.alias, res.reply)
             }
             return nil
@@ -5099,12 +5102,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
-  private func runReviewPipeline(groupId: String, rawContent: String, jobs: [(member: EligibleMember, msgId: String, autoCh: String?)], attachments: [GroupChatAttachment], expectedGen: Int) async -> [(String, String)] {
+  private func runReviewPipeline(groupId: String, rawContent: String, jobs: [(member: EligibleMember, msgId: String, autoCh: String?, msgGen: Int)], attachments: [GroupChatAttachment], expectedGen: Int) async -> [(String, String)] {
     let draftJob = jobs[0]
     guard let draftRes = await runMemberTurnWithFailover(
       groupId: groupId, member: draftJob.member, msgId: draftJob.msgId, rawContent: rawContent,
       stageInstr: buildReviewStageInstruction(stage: "draft", draftText: "", draftAuthor: draftJob.member.alias),
-      hopDepth: 0, autoCh: draftJob.autoCh, attachments: attachments, expectedGen: expectedGen
+      hopDepth: 0, autoCh: draftJob.autoCh, attachments: attachments, expectedGen: expectedGen, expectedMsgGen: draftJob.msgGen
     ) else {
       if !isGroupRunCancelled(groupId, expectedGen: expectedGen) {
         for rest in jobs.dropFirst() { updateMsg(groupId: groupId, msgId: rest.msgId, status: "error", error: .some("初稿失败，评审已跳过"), persist: true) }
@@ -5119,14 +5122,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     var critiques: [(String, String)] = []
     for cj in critiqueJobs {
       if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return collected }
-      if let res = await runMemberTurnWithFailover(groupId: groupId, member: cj.member, msgId: cj.msgId, rawContent: rawContent, stageInstr: critInstr, hopDepth: 0, autoCh: cj.autoCh, attachments: attachments, expectedGen: expectedGen) {
+      if let res = await runMemberTurnWithFailover(groupId: groupId, member: cj.member, msgId: cj.msgId, rawContent: rawContent, stageInstr: critInstr, hopDepth: 0, autoCh: cj.autoCh, attachments: attachments, expectedGen: expectedGen, expectedMsgGen: cj.msgGen) {
         critiques.append((res.member.alias, res.reply))
         collected.append((res.member.alias, res.reply))
       }
     }
     if hasSynth, !isGroupRunCancelled(groupId, expectedGen: expectedGen), let synthJob = jobs.last {
       let synthInstr = buildReviewStageInstruction(stage: "synthesis", draftText: draftRes.reply, draftAuthor: draftRes.member.alias, critiques: critiques)
-      if let synthRes = await runMemberTurnWithFailover(groupId: groupId, member: synthJob.member, msgId: synthJob.msgId, rawContent: rawContent, stageInstr: synthInstr, hopDepth: 0, autoCh: synthJob.autoCh, attachments: [], expectedGen: expectedGen) {
+      if let synthRes = await runMemberTurnWithFailover(groupId: groupId, member: synthJob.member, msgId: synthJob.msgId, rawContent: rawContent, stageInstr: synthInstr, hopDepth: 0, autoCh: synthJob.autoCh, attachments: [], expectedGen: expectedGen, expectedMsgGen: synthJob.msgGen) {
         collected.append((synthRes.member.alias, synthRes.reply))
       }
     }
@@ -5140,6 +5143,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       // other turn may be running on the same account/view meanwhile.
       guard let expectedMsgId,
             activeGroupJobByMsg[expectedMsgId]?.accountId == member.key.id,
+            activeGroupJobByMsg[expectedMsgId]?.msgGen == (messageTurnGen[expectedMsgId] ?? 0),
             !activeMemberTurns.contains(member.key.keyId) else { return [] }
     }
     if POC_GROUP_WEBVIEW_ENABLED {
@@ -5169,9 +5173,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return out
   }
 
-  private func runA2aChain(groupId: String, member: EligibleMember, msgId: String, rawContent: String, hopDepth: Int, visited: [MemberKey], autoCh: String?, attachments: [GroupChatAttachment], expectedGen: Int) async {
+  private func runA2aChain(groupId: String, member: EligibleMember, msgId: String, rawContent: String, hopDepth: Int, visited: [MemberKey], autoCh: String?, attachments: [GroupChatAttachment], expectedGen: Int, expectedMsgGen: Int = 0) async {
     guard !isGroupRunCancelled(groupId, expectedGen: expectedGen),
-          let res = await runMemberTurnWithFailover(groupId: groupId, member: member, msgId: msgId, rawContent: rawContent, stageInstr: nil, hopDepth: hopDepth, autoCh: autoCh, attachments: attachments, expectedGen: expectedGen),
+          let res = await runMemberTurnWithFailover(groupId: groupId, member: member, msgId: msgId, rawContent: rawContent, stageInstr: nil, hopDepth: hopDepth, autoCh: autoCh, attachments: attachments, expectedGen: expectedGen, expectedMsgGen: expectedMsgGen),
           !isGroupRunCancelled(groupId, expectedGen: expectedGen),
           let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }),
           hopDepth < store.groupChats[gIdx].maxRelayHops else { return }
@@ -5194,7 +5198,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       persistAndEmit()
       let mediaNote = relayedMedia.isEmpty ? "" : "\n[已自动附带前序成员生成的 \(relayedMedia.count) 张图片]"
       let handoff = "前序成员「\(res.member.alias)」向你接力：\(mediaNote)\n---\n\(res.reply.prefix(3200))\n---\n原始问题：\(rawContent)"
-      await runA2aChain(groupId: groupId, member: nextM, msgId: nextMsgId, rawContent: handoff, hopDepth: hopDepth + 1, visited: visited + [nk], autoCh: nil, attachments: relayedMedia, expectedGen: expectedGen)
+      await runA2aChain(groupId: groupId, member: nextM, msgId: nextMsgId, rawContent: handoff, hopDepth: hopDepth + 1, visited: visited + [nk], autoCh: nil, attachments: relayedMedia, expectedGen: expectedGen, expectedMsgGen: messageTurnGen[nextMsgId] ?? 0)
     }
   }
 
@@ -5278,7 +5282,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
     guard !isCancelled(),
           let g = store.groupChats.first(where: { $0.id == groupId }) else { return nil }
-    activeGroupJobByMsg.removeValue(forKey: msgId)
     let busyKey = member.key.keyId
     retainGroupMember(busyKey)
     layoutWebViews()
@@ -5553,7 +5556,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         if let bu = boundThreadUrl, let u = URL(string: bu) { return u.path }
         return entry.webView.url?.path ?? ""
       }()
-      activeGroupJobByMsg[msgId] = GroupJobInfo(jobId: jobId, accountId: member.key.id, expectedPath: expectedSendPath, sessionGen: sessionGenAtStart)
+      activeGroupJobByMsg[msgId] = GroupJobInfo(jobId: jobId, accountId: member.key.id, expectedPath: expectedSendPath, sessionGen: sessionGenAtStart, msgGen: expectedMsgGen)
       let sendJs = MuseScripts.buildGroupSendJs(
         adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments,
         strictGuard: pocMuseMember,
@@ -5682,10 +5685,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         // normal stop keeps working while route verification stays strict.
         if pocMuseMember, expectedNewThread, anchorTrusted, jsThreadId == boundIdNow,
            let info = activeGroupJobByMsg[msgId], info.jobId == jobId, info.sessionGen == sessionGenAtStart,
+           info.msgGen == expectedMsgGen,
            GroupThreadHelper.isPlaceholderThreadId((info.expectedPath as NSString).lastPathComponent),
            let url = boundThreadUrl.flatMap({ URL(string: $0) }) {
           activeGroupJobByMsg[msgId] = GroupJobInfo(jobId: jobId, accountId: info.accountId,
-                                                    expectedPath: url.path, sessionGen: info.sessionGen)
+                                                    expectedPath: url.path, sessionGen: info.sessionGen, msgGen: info.msgGen)
         }
 
         let mismatchBlocked = GroupThreadHelper.urlMismatchBlocked(
