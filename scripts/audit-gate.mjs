@@ -264,7 +264,7 @@ assert(
   "macOS AppController: group stop/skip/reroute/capture bypasses resolve via groupTurnView, never warmPool directly"
 );
 assert(
-  (macApp.match(/if role == \.group \{/g) || []).length === 3,
+  (macApp.match(/if role == \.group \{/g) || []).length === 4,
   "macOS AppController: WarmMuseView group-role gates present in didFinish, process-terminate and navigation-error paths"
 );
 const ensureGroupBody = macApp.slice(
