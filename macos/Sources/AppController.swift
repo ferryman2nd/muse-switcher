@@ -103,8 +103,10 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     ucc.addUserScript(WKUserScript(source: MuseScripts.backgroundSuspendInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     ucc.addUserScript(WKUserScript(source: MuseScripts.netHookInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     ucc.addUserScript(WKUserScript(source: MuseScripts.runtimeInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-    ucc.addUserScript(WKUserScript(source: MuseScripts.spaceChildFrameBridgeJs(accountId: accountId), injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: .defaultClient))
-    ucc.add(WeakSpaceBridgeHandler(controller: controller), contentWorld: .defaultClient, name: "museSpaceBridge")
+    if role == .main {
+      ucc.addUserScript(WKUserScript(source: MuseScripts.spaceChildFrameBridgeJs(accountId: accountId), injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: .defaultClient))
+      ucc.add(WeakSpaceBridgeHandler(controller: controller), contentWorld: .defaultClient, name: "museSpaceBridge")
+    }
     cfg.userContentController = ucc
 
     self.webView = WKWebView(frame: frame, configuration: cfg)
@@ -268,6 +270,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
   }
 
   func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+    if role == .group { return nil }
     let url = navigationAction.request.url
     let urlStr = url?.absoluteString ?? ""
     let host = (url?.host ?? "").lowercased()
@@ -1699,7 +1702,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     removeGroupEntry(accountId)
     accountSessionGen[accountId, default: 0] += 1
     // Old in-flight messages must not stay "sending": a later skip/reroute
-    // on them must not stop a new task on the same account/group.
+    // on them must not stop a new task on the same account/group. PoC only:
+    // flag off keeps baseline behavior (turn continues in the main view).
+    guard POC_GROUP_WEBVIEW_ENABLED else { return }
     var marked = false
     for gIdx in store.groupChats.indices {
       for mIdx in store.groupChats[gIdx].messages.indices {
@@ -4848,6 +4853,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let autoCh = store.groupChats[gIdx].messages[mIdx].autoRoutedChannel
     let nextMsgGen = (messageTurnGen[messageId] ?? 0) + 1
     messageTurnGen[messageId] = nextMsgGen
+    activeGroupJobByMsg.removeValue(forKey: messageId)
     store.groupChats[gIdx].messages[mIdx].status = "queued"
     store.groupChats[gIdx].messages[mIdx].content = ""
     store.groupChats[gIdx].messages[mIdx].error = nil
@@ -4971,7 +4977,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       retainGroupMember(wj.member.key.keyId)
     }
     layoutWebViews()
-    let cmdMedia = await captureRelayAttachments(from: planRes.member)
+    let cmdMedia = await captureRelayAttachments(from: planRes.member, expectedMsgId: commanderJob.msgId)
     let workerAttachments: [GroupChatAttachment] = Array((attachments + cmdMedia).prefix(2))
     var workerResults: [(String, String)] = []
     var synthAttachments: [GroupChatAttachment] = []
@@ -4996,7 +5002,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             if self.isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
           }
           if let res = await self.runMemberTurnWithFailover(groupId: groupId, member: wj.member, msgId: wj.msgId, rawContent: rawContent, stageInstr: execInstr, hopDepth: 0, autoCh: wj.autoCh, attachments: workerAttachments, expectedGen: expectedGen) {
-            let genMedia = await self.captureRelayAttachments(from: res.member)
+            let genMedia = await self.captureRelayAttachments(from: res.member, expectedMsgId: wj.msgId)
             return (res.member.alias, res.reply, genMedia)
           }
           return nil
@@ -5127,8 +5133,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return collected
   }
 
-  private func captureRelayAttachments(from member: EligibleMember) async -> [GroupChatAttachment] {
+  private func captureRelayAttachments(from member: EligibleMember, expectedMsgId: String? = nil) async -> [GroupChatAttachment] {
     guard member.key.kind == "muse", let wv = groupTurnView(forAccountId: member.key.id)?.webView else { return [] }
+    if POC_GROUP_WEBVIEW_ENABLED {
+      // Capture only this turn's images: job identity must match and no
+      // other turn may be running on the same account/view meanwhile.
+      guard let expectedMsgId,
+            activeGroupJobByMsg[expectedMsgId]?.accountId == member.key.id,
+            !activeMemberTurns.contains(member.key.keyId) else { return [] }
+    }
     if POC_GROUP_WEBVIEW_ENABLED {
       // Capture runs after the turn; keep the dedicated view alive past it.
       scheduleGroupViewIdleRelease(accountId: member.key.id)
@@ -5166,7 +5179,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let parsed = parseAtMentions(res.reply, eligible: eligible)
     let nextKeys = parsed.keys.filter { !visited.contains($0) }.prefix(2)
     guard !nextKeys.isEmpty else { return }
-    let relayedMedia = await captureRelayAttachments(from: res.member)
+    let relayedMedia = await captureRelayAttachments(from: res.member, expectedMsgId: msgId)
     for nk in nextKeys {
       guard !isGroupRunCancelled(groupId, expectedGen: expectedGen) else { return }
       guard let curIdx = store.groupChats.firstIndex(where: { $0.id == groupId }) else { return }
@@ -5349,6 +5362,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       for _ in 0..<60 where !entry.ready {
         if isCancelled() { return nil }
+        if POC_GROUP_WEBVIEW_ENABLED && groupPool[member.key.id] !== entry { break }
         try? await Task.sleep(nanoseconds: 350_000_000)
       }
       if POC_GROUP_WEBVIEW_ENABLED && !entry.ready {
@@ -5666,7 +5680,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         // New side chat confirmed formal: move the job's stop target from the
         // placeholder path to the formal thread, same job/session only, so
         // normal stop keeps working while route verification stays strict.
-        if pocMuseMember, expectedNewThread, strongDelivery, jsThreadId == boundIdNow,
+        if pocMuseMember, expectedNewThread, anchorTrusted, jsThreadId == boundIdNow,
            let info = activeGroupJobByMsg[msgId], info.jobId == jobId, info.sessionGen == sessionGenAtStart,
            GroupThreadHelper.isPlaceholderThreadId((info.expectedPath as NSString).lastPathComponent),
            let url = boundThreadUrl.flatMap({ URL(string: $0) }) {
@@ -5718,7 +5732,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             }
             let recJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments, recoverOnly: true, recoverLastText: lastRealText, strictGuard: pocMuseMember, expectedPath: boundThreadUrl.flatMap { URL(string: $0)?.path } ?? expectedSendPath, sessionGen: sessionGenAtStart)
             let navRecRes = (await evalJsonObj(recJs)) ?? [:]
-            if pocMuseMember && (navRecRes["status"] as? String) == "recover_anchor_not_found" {
+            if pocMuseMember && ["recover_anchor_not_found", "cancelled", "logged_out", "wrong_host", "no_composer"].contains((navRecRes["status"] as? String) ?? "") {
               if isCancelled() { return nil }
               updateMsg(groupId: groupId, msgId: msgId, status: "error", content: lastRealText, error: .some("重载后未确认本轮消息锚点（PoC），回执不明，已停止自动补发，请检查专属旁聊"), persist: true, expectedMsgGen: expectedMsgGen)
               return nil
@@ -5758,7 +5772,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             try? await Task.sleep(nanoseconds: 500_000_000)
             let recJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments, recoverOnly: true, recoverLastText: lastRealText, strictGuard: pocMuseMember, expectedPath: boundThreadUrl.flatMap { URL(string: $0)?.path } ?? expectedSendPath, sessionGen: sessionGenAtStart)
             let recRes = (await evalJsonObj(recJs)) ?? [:]
-            if (recRes["status"] as? String) == "recover_anchor_not_found" {
+            if ["recover_anchor_not_found", "cancelled", "logged_out", "wrong_host", "no_composer"].contains((recRes["status"] as? String) ?? "") {
               if POC_GROUP_WEBVIEW_ENABLED {
                 // First submit may have happened; read-only verification
                 // found no anchor, so stop instead of submitting again.

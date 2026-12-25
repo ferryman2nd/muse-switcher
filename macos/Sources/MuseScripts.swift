@@ -2889,7 +2889,7 @@ enum MuseScripts {
           if (!m) return '';
           return /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(m[1]) ? '' : m[1];
         };
-        const routeOk = !expectedPath
+        const routeOk = (!expectedPath && !(cancelJobIds.length > 0))
           || (location.pathname || '') === expectedPath
           || Boolean(threadIdOf(location.pathname || '') && threadIdOf(location.pathname || '') === threadIdOf(expectedPath));
         const sessionOk = sessionGen < 0

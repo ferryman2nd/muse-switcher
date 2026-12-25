@@ -304,6 +304,13 @@ assert(
   "macOS MuseScripts: strict guard revokes pending submits and submits at most once per job"
 );
 
+assert(
+  macApp.includes("guard POC_GROUP_WEBVIEW_ENABLED else { return }") &&
+    macApp.includes('#"^/(thread|c|chat|s)/(new|new-chat|new_chat|create|draft)(/|$)"#') &&
+    macApp.includes('m.status == "queued" || m.status == "sending" || m.status == "streaming"'),
+  "macOS AppController: session invalidation marking is PoC-gated, placeholder path exact, targeted stop status-guarded"
+);
+
 console.log(`[audit:gate] ${checks.length} passed, ${errors.length} failed.`);
 if (errors.length > 0) {
   for (const e of errors) console.error("  " + e);
