@@ -419,6 +419,22 @@ describe("PoC strict group send guard", () => {
     assert.equal(w.sendBtn.clicks, 1);
   });
 
+  it("stop clicks once on the formal thread, zero on / or another thread", async () => {
+    const w = makeWorld();
+    w.sandbox.__museGroupJobs = { job_f: { submitted: true, cancelled: false } };
+    w.location.pathname = "/thread/formal";
+    let stop = w.runStop(true, { cancelJobIds: ["job_f"], expectedPath: "/thread/formal", sessionGen: 0 });
+    assert.equal(stop.clicked, true);
+    assert.equal(w.stopBtn.clicks, 1);
+    w.location.pathname = "/";
+    stop = w.runStop(true, { cancelJobIds: ["job_f"], expectedPath: "/thread/formal", sessionGen: 0 });
+    assert.equal(stop.clicked, false);
+    w.location.pathname = "/thread/other";
+    stop = w.runStop(true, { cancelJobIds: ["job_f"], expectedPath: "/thread/formal", sessionGen: 0 });
+    assert.equal(stop.clicked, false);
+    assert.equal(w.stopBtn.clicks, 1);
+  });
+
   it("stop after submit still clicks the stop button", async () => {
     const w = makeWorld();
     w.runSend();

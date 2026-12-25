@@ -5662,6 +5662,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         if anchorTrusted && boundIdNow != nil {
           boundLockedOrSampled = true
         }
+        // New side chat confirmed formal: move the job's stop target from the
+        // placeholder path to the formal thread, same job/session only, so
+        // normal stop keeps working while route verification stays strict.
+        if pocMuseMember, expectedNewThread, strongDelivery, jsThreadId == boundIdNow,
+           let info = activeGroupJobByMsg[msgId], info.jobId == jobId, info.sessionGen == sessionGenAtStart,
+           GroupThreadHelper.isPlaceholderThreadId((info.expectedPath as NSString).lastPathComponent),
+           let url = boundThreadUrl.flatMap({ URL(string: $0) }) {
+          activeGroupJobByMsg[msgId] = GroupJobInfo(jobId: jobId, accountId: info.accountId,
+                                                    expectedPath: url.path, sessionGen: info.sessionGen)
+        }
 
         let mismatchBlocked = GroupThreadHelper.urlMismatchBlocked(
           managerUrlMismatch: managerMismatch,

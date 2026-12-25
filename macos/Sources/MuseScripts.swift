@@ -2885,7 +2885,7 @@ enum MuseScripts {
         // the target side chat in the same session; otherwise only local
         // collection stops (pending job already revoked above).
         const threadIdOf = (v) => {
-          const m = String(v || '').match(/^\/(?:thread|c|chat|s)\/([^/]+)/);
+          const m = String(v || '').match(/^[/](?:thread|c|chat|s)[/]([^/]+)/);
           if (!m) return '';
           return /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(m[1]) ? '' : m[1];
         };
