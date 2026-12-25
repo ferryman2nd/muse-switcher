@@ -1,0 +1,340 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import vm from "node:vm";
+
+// Behavior tests for the PoC strict send guard (friendfish/muse-switcher#1
+// review): extract the actual send/stop JS templates from MuseScripts.swift
+// and run them against a fake DOM with manual timers, reproducing the
+// delayed-submit event sequences from the review.
+
+const swift = fs.readFileSync(
+  path.resolve(__dirname, "../../macos/Sources/MuseScripts.swift"),
+  "utf8"
+);
+
+function extractSendJs(): string {
+  const start = swift.indexOf("static func buildGroupSendJs");
+  assert.ok(start >= 0, "buildGroupSendJs present");
+  const open = swift.indexOf('return #"""', start);
+  const close = swift.indexOf('"""#.replacingOccurrences', open);
+  assert.ok(open >= 0 && close > open, "send JS template found");
+  return swift.slice(open + 'return #"""'.length, close);
+}
+
+function extractStopJs(cancelPending: boolean): string {
+  const start = swift.indexOf("static func buildStopGroupWebViewJs");
+  assert.ok(start >= 0, "buildStopGroupWebViewJs present");
+  const open = swift.indexOf('return """', start);
+  const close = swift.indexOf('"""', open + 'return """'.length);
+  assert.ok(open >= 0 && close > open, "stop JS template found");
+  return swift
+    .slice(open + 'return """'.length, close)
+    .replace("\\(aJson)", JSON.stringify(adapter))
+    .replace(
+      '\\(cancelPendingGroupJobs ? "true" : "false")',
+      cancelPending ? "true" : "false"
+    );
+}
+
+const adapter = {
+  composerSelectors: ["#composer"],
+  sendButtonSelectors: ["#send"],
+  stopButtonSelectors: ["#stop"],
+  assistantMessageSelectors: [],
+  messageListSelectors: [],
+  preferEnterSubmit: false,
+  threadUrlPatterns: [],
+};
+
+class FakeEvent {
+  type: string;
+  constructor(type: string, _opts?: unknown) {
+    this.type = type;
+  }
+}
+
+function makeEl(tag: string, rect: { width: number; height: number; bottom?: number }) {
+  const el: any = {
+    tagName: tag.toUpperCase(),
+    nodeType: 1,
+    isConnected: true,
+    disabled: false,
+    readOnly: false,
+    value: "",
+    innerText: "",
+    textContent: "",
+    children: [],
+    parentElement: null,
+    attrs: {} as Record<string, string>,
+    events: [] as string[],
+    clicks: 0,
+    getAttribute(name: string) {
+      return this.attrs[name] ?? null;
+    },
+    getBoundingClientRect() {
+      return {
+        width: rect.width,
+        height: rect.height,
+        left: 0,
+        right: rect.width,
+        top: (rect.bottom ?? rect.height) - rect.height,
+        bottom: rect.bottom ?? rect.height,
+      };
+    },
+    closest(sel: string) {
+      let cur: any = this;
+      while (cur) {
+        if (sel === "form" && cur.tagName === "FORM") return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    },
+    contains(other: any) {
+      let cur: any = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    },
+    querySelector() {
+      return null;
+    },
+    querySelectorAll() {
+      return [];
+    },
+    dispatchEvent(ev: any) {
+      this.events.push(ev.type);
+      return true;
+    },
+    focus() {},
+    click() {
+      this.clicks++;
+    },
+  };
+  return el;
+}
+
+function makeWorld() {
+  const composer = makeEl("textarea", { width: 400, height: 40, bottom: 700 });
+  const sendBtn = makeEl("button", { width: 32, height: 32, bottom: 700 });
+  sendBtn.attrs["aria-label"] = "Send";
+  const stopBtn = makeEl("button", { width: 32, height: 32, bottom: 700 });
+  stopBtn.attrs["aria-label"] = "Stop";
+  const form = makeEl("form", { width: 600, height: 100, bottom: 720 });
+  const column = makeEl("main", { width: 600, height: 800, bottom: 800 });
+  const body = makeEl("body", { width: 1000, height: 800, bottom: 800 });
+  composer.parentElement = form;
+  sendBtn.parentElement = form;
+  stopBtn.parentElement = form;
+  form.parentElement = column;
+  column.parentElement = body;
+  form.querySelectorAll = (sel: string) => {
+    if (sel === "#send") return [sendBtn];
+    if (sel === "#stop") return [stopBtn];
+    if (sel.includes("button")) return [sendBtn, stopBtn];
+    return [];
+  };
+  column.querySelectorAll = () => [];
+
+  const timers: Array<{ at: number; fn: () => void }> = [];
+  let now = 0;
+  const location = { hostname: "muse.ai", pathname: "/thread/side", href: "https://muse.ai/thread/side" };
+
+  const document: any = {
+    body,
+    documentElement: body,
+    querySelectorAll(sel: string) {
+      if (sel === "#composer") return [composer];
+      if (sel === "#send") return [sendBtn];
+      if (sel === "#stop") return [stopBtn];
+      if (sel.includes("textarea")) return [composer];
+      if (sel.includes("button")) return [sendBtn, stopBtn];
+      return [];
+    },
+    querySelector(sel: string) {
+      if (sel.includes("main")) return column;
+      return null;
+    },
+    createTreeWalker() {
+      return { nextNode: () => null };
+    },
+    createElement() {
+      return makeEl("div", { width: 10, height: 10 });
+    },
+    execCommand() {
+      return true;
+    },
+  };
+
+  class FakeDataTransfer {
+    files: unknown[] = [];
+    items = {
+      add: (f: unknown) => {
+        this.files.push(f);
+      },
+    };
+  }
+  class FakeFile {
+    constructor(public parts: unknown[], public name: string, public opts: unknown) {}
+  }
+  class HTMLTextAreaElement {}
+  class HTMLInputElement {}
+
+  const sandbox: any = {
+    console,
+    document,
+    location,
+    innerHeight: 800,
+    setTimeout: (fn: () => void, ms: number) => {
+      timers.push({ at: now + ms, fn });
+      return timers.length;
+    },
+    clearTimeout: () => {},
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    getSelection: () => null,
+    Event: FakeEvent,
+    InputEvent: FakeEvent,
+    KeyboardEvent: FakeEvent,
+    PointerEvent: FakeEvent,
+    MouseEvent: FakeEvent,
+    ClipboardEvent: FakeEvent,
+    DataTransfer: FakeDataTransfer,
+    File: FakeFile,
+    HTMLTextAreaElement,
+    HTMLInputElement,
+    atob: (s: string) => Buffer.from(s, "base64").toString("binary"),
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+
+  const advance = (ms: number) => {
+    const target = now + ms;
+    for (;;) {
+      timers.sort((a, b) => a.at - b.at);
+      const next = timers[0];
+      if (!next || next.at > target) break;
+      timers.shift();
+      now = next.at;
+      next.fn();
+    }
+    now = target;
+  };
+
+  const runSend = (overrides: Record<string, unknown> = {}) => {
+    const payload = {
+      adapter,
+      jobId: "job_test1",
+      promptText: "hello prompt text for test",
+      attachments: [],
+      recoverOnly: false,
+      recoverLastText: "",
+      strictGuard: true,
+      expectedPath: "/thread/side",
+      sessionGen: 0,
+      ...overrides,
+    };
+    const code = extractSendJs().replace("__PAYLOAD__", JSON.stringify(payload));
+    return JSON.parse(vm.runInContext(code, sandbox) as string);
+  };
+
+  const runStop = (cancelPending = true) =>
+    JSON.parse(vm.runInContext(extractStopJs(cancelPending), sandbox) as string);
+
+  const flush = async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+
+  return { sandbox, composer, sendBtn, stopBtn, location, advance, runSend, runStop, flush };
+}
+
+const attachment = [
+  { dataUrl: "data:image/png;base64,aGVsbG8=", mimeType: "image/png", name: "a.png" },
+];
+
+describe("PoC strict group send guard", () => {
+  it("submits exactly once and never falls back to Enter", async () => {
+    const w = makeWorld();
+    const res = w.runSend();
+    assert.equal(res.ok, true);
+    await w.flush();
+    w.advance(100);
+    assert.equal(w.sendBtn.clicks, 1);
+    w.advance(1000);
+    assert.equal(w.sendBtn.clicks, 1);
+    assert.equal(w.composer.events.filter((e: string) => e === "keydown").length, 0);
+  });
+
+  it("stop before the delayed submit revokes it (attachment delay)", async () => {
+    const w = makeWorld();
+    const res = w.runSend({ attachments: attachment });
+    assert.equal(res.ok, true);
+    await w.flush();
+    w.advance(100);
+    const stop = w.runStop(true);
+    assert.ok(stop.cancelledJobs >= 1, `cancelledJobs=${stop.cancelledJobs}`);
+    w.advance(600);
+    assert.equal(w.sendBtn.clicks, 0);
+  });
+
+  it("route change before the delayed submit blocks the click", async () => {
+    const w = makeWorld();
+    w.runSend({ attachments: attachment });
+    await w.flush();
+    w.advance(100);
+    w.location.pathname = "/";
+    w.advance(600);
+    assert.equal(w.sendBtn.clicks, 0);
+  });
+
+  it("auth invalid blocks injection even with a usable composer", async () => {
+    const w = makeWorld();
+    w.sandbox.__museAuthCheck = { status: "invalid" };
+    const res = w.runSend();
+    assert.equal(res.ok, false);
+    assert.equal(res.status, "logged_out");
+    assert.equal(w.composer.value, "");
+    await w.flush();
+    w.advance(600);
+    assert.equal(w.sendBtn.clicks, 0);
+  });
+
+  it("invalidated session generation cannot inject or submit", async () => {
+    const w = makeWorld();
+    w.sandbox.__museInvalidatedThroughGen = 0;
+    const res = w.runSend({ sessionGen: 0 });
+    assert.equal(res.ok, false);
+    assert.equal(res.status, "cancelled");
+    assert.equal(w.composer.value, "");
+    await w.flush();
+    w.advance(600);
+    assert.equal(w.sendBtn.clicks, 0);
+  });
+
+  it("re-running the same job after submit never submits again", async () => {
+    const w = makeWorld();
+    w.runSend();
+    await w.flush();
+    w.advance(100);
+    assert.equal(w.sendBtn.clicks, 1);
+    const again = w.runSend();
+    assert.equal(again.status, "already_sent");
+    await w.flush();
+    w.advance(600);
+    assert.equal(w.sendBtn.clicks, 1);
+  });
+
+  it("stop after submit still clicks the stop button", async () => {
+    const w = makeWorld();
+    w.runSend();
+    await w.flush();
+    w.advance(100);
+    assert.equal(w.sendBtn.clicks, 1);
+    const stop = w.runStop(true);
+    assert.equal(stop.clicked, true);
+    assert.equal(w.stopBtn.clicks, 1);
+  });
+});

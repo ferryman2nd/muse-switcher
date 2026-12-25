@@ -615,6 +615,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   // MAX_WARM_VIEWS / sameProxyWarmLimit and never evicted by warm-pool logic.
   private var groupPool: [String: WarmMuseView] = [:]
   private var groupPoolIdleTasks: [String: Task<Void, Never>] = [:]
+  // PoC: bumped when an account session is cleared/replaced so in-flight
+  // group turns from the old session cannot send, write back, bind or stop
+  // new work (P08). Captured per turn in runSingleMemberTurn.
+  private var accountSessionGen: [String: Int] = [:]
   private var accountErrors: [String: String] = [:]
   private var accountBotStates: [String: String] = [:]
   private var syncingAccountIds: Set<String> = []
@@ -1518,7 +1522,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           containerView.addSubview(entry.webView, positioned: .below, relativeTo: uiWebView)
         }
         entry.isForeground = false
-        let isGroupWorking = busyMembers.contains("muse:\(accId)")
+        // PoC: group work runs in the dedicated view, so it must not keep
+        // the (possibly hibernated) main view awake; per-view keepalive.
+        let isGroupWorking = !POC_GROUP_WEBVIEW_ENABLED && busyMembers.contains("muse:\(accId)")
         let isRelayActive = (relayActiveUntilMs[accId] ?? 0) > nowMs()
         // Keep isHidden = false ONLY during initial off-screen paint OR while actively executing a group-chat/relay turn
         // behind uiWebView (so macOS WebKit does not throttle JS timers / React DOM / getBoundingClientRect()!).
@@ -1537,7 +1543,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     // PoC: dedicated group views stay mounted behind uiWebView at stage size
     // and unhidden so WebKit does not throttle their JS polling. They never
     // become foreground and do not participate in split-view layout.
-    for (_, entry) in groupPool {
+    for (accId, entry) in groupPool {
+      if busyMembers.contains("muse:\(accId)") {
+        setBackgroundSuspended(entry, false)
+      }
       if entry.webView.frame != baseFrame {
         entry.webView.frame = baseFrame
       }
@@ -1660,11 +1669,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private func removeGroupEntry(_ accountId: String) {
     groupPoolIdleTasks.removeValue(forKey: accountId)?.cancel()
     if let entry = groupPool.removeValue(forKey: accountId) {
+      // Revoke pending delayed submits in the page before unmounting: a
+      // retained view reference must not let an old job click after removal.
+      let gen = accountSessionGen[accountId] ?? 0
+      entry.webView.evaluateJavaScript(
+        "window.__museInvalidatedThroughGen = Math.max(window.__museInvalidatedThroughGen || 0, \(gen)); if (window.__museCancelGroupJobs) window.__museCancelGroupJobs();",
+        completionHandler: nil
+      )
       entry.suspendTask?.cancel()
       entry.suspendTask = nil
       entry.webView.stopLoading()
       entry.webView.removeFromSuperview()
     }
+  }
+
+  /// Invalidates the account's current session generation and drops its
+  /// dedicated group view. In-flight turns captured the old generation, so
+  /// their cancellation check trips before any further send/write/bind/stop.
+  private func invalidateAccountSession(_ accountId: String) {
+    removeGroupEntry(accountId)
+    accountSessionGen[accountId, default: 0] += 1
   }
 
   func evictBrokenGroupView(_ accountId: String, view: WarmMuseView) {
@@ -1703,9 +1727,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       try? await Task.sleep(nanoseconds: 60_000_000_000)
       guard let self, !Task.isCancelled, !self.isQuitting else { return }
       self.groupPoolIdleTasks.removeValue(forKey: accountId)
-      guard self.groupPool[accountId] != nil,
-            !self.busyMembers.contains("muse:\(accountId)"),
-            !self.activeMemberTurns.contains("muse:\(accountId)") else { return }
+      guard self.groupPool[accountId] != nil else { return }
+      if self.busyMembers.contains("muse:\(accountId)") || self.activeMemberTurns.contains("muse:\(accountId)") {
+        // Still busy past the idle window: re-arm instead of dropping the
+        // timer, or the view would leak in the pool after release.
+        self.scheduleGroupViewIdleRelease(accountId: accountId)
+        return
+      }
       self.removeGroupEntry(accountId)
     }
   }
@@ -1881,6 +1909,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   func syncPluginsToAllViews() async {
     for entry in warmPool.values { await syncPluginsToView(entry) }
+    // PoC: plugin toggles (e.g. auto-approve off) must reach already-loaded
+    // dedicated group pages too, or they keep clicking with stale config.
+    for entry in groupPool.values { await syncPluginsToView(entry) }
   }
 
   private func writeCookies(_ cookies: [CookieSpec], toAccountId accountId: String) async -> Int {
@@ -2280,7 +2311,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     accountBotStates[accountId] = nextStatus
     updateTrayTooltip()
     if prev == "working" && nextStatus == "idle",
-       !activeMemberTurns.contains("muse:\(accountId)"),
+       // PoC: main and group generations are independent; a main-chat
+       // completion records its usage even while a group turn is active.
+       // (Flag off, the guard prevents double-counting the group turn that
+       // ran in the main view.)
+       (POC_GROUP_WEBVIEW_ENABLED || !activeMemberTurns.contains("muse:\(accountId)")),
        let alias = store.accounts.first(where: { $0.id == accountId })?.alias,
        let entry = warmPool[accountId], entry.ready {
       Task { @MainActor [weak self] in
@@ -2822,15 +2857,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         notice = "已清空旧会话并为「\(store.accounts[idx].alias)」导入 \(parsed.count) 条 Cookie"
         needsRecreate = true
       }
+      if needsRecreate {
+        // Proxy/timezone/cookie replacement: invalidate old-session group
+        // work even when only a dedicated view exists (no warm entry).
+        invalidateAccountSession(id)
+      }
       if let importedCookies {
-        removeGroupEntry(id)
         metaEmailProbedAtMs.removeValue(forKey: id)
         _ = try await ensureAccountView(id, foreground: activeAccountId == id, initialCookies: importedCookies, clearBeforeImport: true)
         if store.accounts[idx].email == nil {
           scheduleSilentMetaEmailProbe(accountId: id, cookies: importedCookies)
         }
       } else if needsRecreate, let old = warmPool.removeValue(forKey: id) {
-        removeGroupEntry(id)
         old.webView.removeFromSuperview()
         if activeAccountId == id || splitSecondaryAccountId == id {
           _ = try await ensureAccountView(id, foreground: true)
@@ -2843,7 +2881,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             let idx = store.accounts.firstIndex(where: { $0.id == id }) else { throw AppError("账号不存在") }
       let removed = store.accounts.remove(at: idx)
       if let entry = warmPool.removeValue(forKey: id) { entry.webView.removeFromSuperview() }
-      removeGroupEntry(id)
+      invalidateAccountSession(id)
       if let mv = mobileMirrorPool.removeValue(forKey: id) { mv.webView.stopLoading(); mv.webView.removeFromSuperview() }
       accountBotStates.removeValue(forKey: id)
       accountAutoApproveCounts.removeValue(forKey: id)
@@ -2892,7 +2930,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       store.accounts[idx].cookieExpiresAtMs = nil
       store.accounts[idx].cookieSessionOnly = false
       accountErrors.removeValue(forKey: id)
-      removeGroupEntry(id)
+      invalidateAccountSession(id)
       warmPool[id]?.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
       if let mv = mobileMirrorPool.removeValue(forKey: id) { mv.webView.stopLoading(); mv.webView.removeFromSuperview() }
       notice = "已清理「\(store.accounts[idx].alias)」会话数据，请重新登录"
@@ -4477,7 +4515,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         if let entry = groupTurnView(forAccountId: accId) {
           let host = entry.webView.url?.host ?? "muse.ai"
           let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
-          let stopJs = MuseScripts.buildStopGroupWebViewJs(adapter: adapter)
+          let stopJs = MuseScripts.buildStopGroupWebViewJs(adapter: adapter, cancelPendingGroupJobs: POC_GROUP_WEBVIEW_ENABLED)
           entry.webView.evaluateJavaScript(stopJs, completionHandler: nil)
         }
       }
@@ -4774,7 +4812,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     if let sender = store.groupChats[gIdx].messages[mIdx].sender, sender.kind == "muse", let entry = groupTurnView(forAccountId: sender.id) {
       let host = entry.webView.url?.host ?? "muse.ai"
       let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
-      let stopJs = MuseScripts.buildStopGroupWebViewJs(adapter: adapter)
+      let stopJs = MuseScripts.buildStopGroupWebViewJs(adapter: adapter, cancelPendingGroupJobs: POC_GROUP_WEBVIEW_ENABLED)
       entry.webView.evaluateJavaScript(stopJs, completionHandler: nil)
     }
     store.groupChats[gIdx].messages[mIdx].status = "stopped"
@@ -4803,7 +4841,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             let prevEntry = groupTurnView(forAccountId: prevSender.id) else { return nil }
       let host = prevEntry.webView.url?.host ?? "muse.ai"
       let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
-      return (prevEntry, MuseScripts.buildStopGroupWebViewJs(adapter: adapter))
+      return (prevEntry, MuseScripts.buildStopGroupWebViewJs(adapter: adapter, cancelPendingGroupJobs: POC_GROUP_WEBVIEW_ENABLED))
     }()
     let newKey = MemberKey(kind: "muse", id: targetAcc.id)
     store.groupChats[gIdx].messages[mIdx].sender = newKey
@@ -5101,8 +5139,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return (member, reply)
     }
     if isMessageTurnCancelled(groupId, msgId: msgId, expectedGen: expectedGen, expectedMsgGen: msgGen) { return nil }
-    if POC_GROUP_WEBVIEW_ENABLED {
-      // PoC: no automatic failover. A failed turn may already have been
+    if POC_GROUP_WEBVIEW_ENABLED && member.key.kind == "muse" {
+      // PoC: no automatic failover for Muse members. A failed turn may already have been
       // delivered in the dedicated view; resending via another account could
       // duplicate it. The error status set by runSingleMemberTurn stands.
       return nil
@@ -5131,6 +5169,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     if next <= 0 {
       inFlightGroupCounts.removeValue(forKey: busyKey)
       busyMembers.remove(busyKey)
+      if POC_GROUP_WEBVIEW_ENABLED && busyKey.hasPrefix("muse:") {
+        // Final release re-arms idle release even if the turn-end timer fired
+        // (and was deferred) while the account was still busy.
+        scheduleGroupViewIdleRelease(accountId: String(busyKey.dropFirst("muse:".count)))
+      }
     } else {
       inFlightGroupCounts[busyKey] = next
     }
@@ -5155,8 +5198,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   }
 
   private func runSingleMemberTurn(groupId: String, member: EligibleMember, msgId: String, rawContent: String, stageInstr: String?, hopDepth: Int, attachments: [GroupChatAttachment], expectedGen: Int, expectedMsgGen: Int = 0) async -> String? {
+    let sessionGenAtStart = accountSessionGen[member.key.id] ?? 0
     let isCancelled = { [weak self] () -> Bool in
       guard let self else { return true }
+      if POC_GROUP_WEBVIEW_ENABLED && member.key.kind == "muse"
+          && (self.accountSessionGen[member.key.id] ?? 0) != sessionGenAtStart {
+        return true
+      }
       return self.isMessageTurnCancelled(groupId, msgId: msgId, expectedGen: expectedGen, expectedMsgGen: expectedMsgGen)
     }
     guard !isCancelled(),
@@ -5264,6 +5312,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
 
       func saveThreadBinding(_ url: String) {
+        if isCancelled() { return }
         guard let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }) else { return }
         if let bIdx = store.groupChats[gIdx].threadBindings.firstIndex(where: { $0.member == member.key }) {
           if store.groupChats[gIdx].threadBindings[bIdx].threadUrl == url { return }
@@ -5423,7 +5472,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         return nil
       }
       let jobId = "job_\(UUID().uuidString.prefix(8))"
-      let sendJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments)
+      let expectedSendPath: String = {
+        if let bu = boundThreadUrl, let u = URL(string: bu) { return u.path }
+        return entry.webView.url?.path ?? ""
+      }()
+      let sendJs = MuseScripts.buildGroupSendJs(
+        adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments,
+        strictGuard: POC_GROUP_WEBVIEW_ENABLED && isMuseTarget,
+        expectedPath: expectedSendPath,
+        sessionGen: sessionGenAtStart
+      )
 
       var sendObj: [String: Any] = [:]
       for attempt in 0..<20 {
@@ -5435,6 +5493,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           if ok || (st != "no_composer" && st != "retry_soon") || attempt == 19 {
             break
           }
+        } else if POC_GROUP_WEBVIEW_ENABLED {
+          // No parseable receipt: the script may already have injected or
+          // submitted. Never re-run it; surface delivery-unknown instead.
+          sendObj = ["ok": false, "status": "delivery_unknown", "error": "发送回执不明（PoC），已停止自动重试以免重复发送，请检查专属旁聊后手动重试"]
+          break
         }
         try? await Task.sleep(nanoseconds: 500_000_000)
       }
@@ -5612,6 +5675,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             let recJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments, recoverOnly: true, recoverLastText: lastRealText)
             let recRes = (await evalJsonObj(recJs)) ?? [:]
             if (recRes["status"] as? String) == "recover_anchor_not_found" {
+              if POC_GROUP_WEBVIEW_ENABLED {
+                // First submit may have happened; read-only verification
+                // found no anchor, so stop instead of submitting again.
+                if isCancelled() { return nil }
+                updateMsg(groupId: groupId, msgId: msgId, status: "error", content: lastRealText, error: .some("重载后未确认本轮消息锚点（PoC），已停止自动补发，请检查专属旁聊"), persist: true, expectedMsgGen: expectedMsgGen)
+                return nil
+              }
               _ = await evalJsonObj(sendJs)
             }
             continue
@@ -5658,6 +5728,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: txt, expectedMsgGen: expectedMsgGen)
           }
         } else if state == "done" {
+          if isCancelled() { return nil }
           let finalReply = !txt.isEmpty ? txt : lastRealText
           usageTracker.recordMuseTurn(accountId: member.key.id, alias: member.alias, inputText: prompts.combinedWebPrompt, outputText: finalReply)
           updateMsg(groupId: groupId, msgId: msgId, status: "done", content: finalReply, error: .some(nil), persist: true, expectedMsgGen: expectedMsgGen)

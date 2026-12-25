@@ -283,6 +283,24 @@ assert(
   "macOS AppController: PoC group view not-ready fails closed instead of sending via main chat"
 );
 
+assert(
+  macApp.includes("for entry in groupPool.values { await syncPluginsToView(entry) }"),
+  "macOS AppController: plugin sync (auto-approve toggle) reaches dedicated group views"
+);
+assert(
+  macApp.includes("strictGuard: POC_GROUP_WEBVIEW_ENABLED && isMuseTarget") &&
+    macApp.includes("cancelPendingGroupJobs: POC_GROUP_WEBVIEW_ENABLED") &&
+    macApp.includes("invalidateAccountSession(id)"),
+  "macOS AppController: PoC strict send guard, pending-job cancellation and session invalidation wired"
+);
+const macScriptsGuard = read("macos/Sources/MuseScripts.swift");
+assert(
+  macScriptsGuard.includes("window.__museCancelGroupJobs") &&
+    macScriptsGuard.includes("submitBlockedReason") &&
+    macScriptsGuard.includes("jobRec.submitted = true"),
+  "macOS MuseScripts: strict guard revokes pending submits and submits at most once per job"
+);
+
 console.log(`[audit:gate] ${checks.length} passed, ${errors.length} failed.`);
 if (errors.length > 0) {
   for (const e of errors) console.error("  " + e);

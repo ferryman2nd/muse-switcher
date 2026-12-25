@@ -2236,8 +2236,8 @@ enum MuseScripts {
 """#.replacingOccurrences(of: "__PAYLOAD__", with: payloadJson)
   }
 
-  static func buildGroupSendJs(adapter: SiteAdapterConfig, jobId: String, promptText: String, attachments: [GroupChatAttachment] = [], recoverOnly: Bool = false, recoverLastText: String = "") -> String {
-    let payloadJson = "{\"adapter\":\(jsonString(adapter)),\"jobId\":\(jsonString(jobId)),\"promptText\":\(jsonString(promptText)),\"attachments\":\(jsonString(attachments)),\"recoverOnly\":\(recoverOnly ? "true" : "false"),\"recoverLastText\":\(jsonString(recoverLastText))}"
+  static func buildGroupSendJs(adapter: SiteAdapterConfig, jobId: String, promptText: String, attachments: [GroupChatAttachment] = [], recoverOnly: Bool = false, recoverLastText: String = "", strictGuard: Bool = false, expectedPath: String = "", sessionGen: Int = 0) -> String {
+    let payloadJson = "{\"adapter\":\(jsonString(adapter)),\"jobId\":\(jsonString(jobId)),\"promptText\":\(jsonString(promptText)),\"attachments\":\(jsonString(attachments)),\"recoverOnly\":\(recoverOnly ? "true" : "false"),\"recoverLastText\":\(jsonString(recoverLastText)),\"strictGuard\":\(strictGuard ? "true" : "false"),\"expectedPath\":\(jsonString(expectedPath)),\"sessionGen\":\(sessionGen)}"
     return #"""
     (() => {
       try {
@@ -2248,6 +2248,31 @@ enum MuseScripts {
         const attachments = __args.attachments || [];
         const recoverOnly = __args.recoverOnly === true;
         const recoverLastText = __args.recoverLastText || '';
+        // Strict guard (PoC dedicated group view): verify task/session/route
+        // before injecting and before the single delayed submit; a stop or
+        // session invalidation revokes the pending submit. Off by default so
+        // relay/main-chat sends keep baseline behavior.
+        const strictGuard = __args.strictGuard === true;
+        const expectedPath = __args.expectedPath || '';
+        const sessionGen = __args.sessionGen || 0;
+        window.__museGroupJobs = window.__museGroupJobs || {};
+        if (typeof window.__museCancelGroupJobs !== 'function') {
+          window.__museCancelGroupJobs = () => {
+            let n = 0;
+            for (const id of Object.keys(window.__museGroupJobs || {})) {
+              const j = window.__museGroupJobs[id];
+              if (j && !j.submitted) { j.cancelled = true; n++; }
+            }
+            return n;
+          };
+        }
+        const authInvalidNow = () => Boolean(window.__museAuthCheck && window.__museAuthCheck.status === 'invalid');
+        if (strictGuard && sessionGen <= (window.__museInvalidatedThroughGen || 0) && (window.__museInvalidatedThroughGen !== undefined)) {
+          return JSON.stringify({ ok: false, status: 'cancelled', error: '账号会话已失效，旧任务已作废' });
+        }
+        if (strictGuard && authInvalidNow()) {
+          return JSON.stringify({ ok: false, status: 'logged_out', error: '该账号登录态已失效，请前往重新登录' });
+        }
         const host = (location.hostname || '').toLowerCase();
         const path = (location.pathname || '').toLowerCase();
         const isVis = (el, minW = 16, minH = 12) => {
@@ -2510,6 +2535,13 @@ enum MuseScripts {
         // retry can click send again without injecting a duplicate
         // prompt or resetting candidate/stable state.
         const existingJob = (window.__museGroupJobs && window.__museGroupJobs[jobId]) || null;
+        if (strictGuard && existingJob && existingJob.cancelled) {
+          return JSON.stringify({ ok: false, status: 'cancelled', error: '任务已停止，未发送' });
+        }
+        if (strictGuard && existingJob && existingJob.submitted) {
+          // At most one automatic submit per job: re-runs only verify.
+          return JSON.stringify({ ok: true, status: 'already_sent', stage: 'dedupe', error: '' });
+        }
         const preserveExistingJob = Boolean(existingJob && existingJob.promptText === promptText);
         const composerValueNow = () => (composer.value || composer.innerText || '').trim();
         let skipInject = false;
@@ -2548,7 +2580,7 @@ enum MuseScripts {
           baselineMarkerCount, baselineNeedleCount, baselineHeadCount, baselineStatusBusyCount,
           netStartSeq: (window.__museNet && window.__museNet.seq) || 0,
           netStartAt: Date.now(), startedAt: Date.now(), lastDomMutAt: Date.now(),
-          observer: null, lastText: '', lastChangedAt: Date.now(), lockedThreadPath: '', startPath: location.pathname || '', startThreadId: (() => { const m = (location.pathname || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/); const id = m ? m[1] : ''; return /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(id) ? '' : id; })()
+          observer: null, lastText: '', lastChangedAt: Date.now(), lockedThreadPath: '', cancelled: false, submitted: false, strictGuard, expectedPath, sessionGen, startPath: location.pathname || '', startThreadId: (() => { const m = (location.pathname || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/); const id = m ? m[1] : ''; return /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(id) ? '' : id; })()
         };
         try {
           if (!preserveExistingJob && typeof MutationObserver === 'function') {
@@ -2592,6 +2624,24 @@ enum MuseScripts {
             jobRec.lockedThreadPath = /\/(?:c|chat|thread|s)\/(?:new|new-chat|new_chat|create|draft|undefined|null)(?:\/|$)/i.test(location.pathname || '') ? '' : (location.pathname || '');
           }
           return JSON.stringify({ ok: true, status: 'already_sent', stage: 'dedupe', error: '', recovered: true });
+        }
+
+        const normPath = (v) => { const t = String(v || '').replace(/\/+$/, ''); return t || '/'; };
+        const submitBlockedReason = () => {
+          if (!strictGuard) return '';
+          if (jobRec.cancelled) return 'cancelled';
+          if (window.__museGroupJobs[jobId] !== jobRec) return 'superseded';
+          if (sessionGen <= (window.__museInvalidatedThroughGen || 0) && (window.__museInvalidatedThroughGen !== undefined)) return 'cancelled';
+          if (authInvalidNow()) return 'logged_out';
+          const targetPath = expectedPath || jobRec.startPath || '';
+          if (targetPath && normPath(location.pathname || '') !== normPath(targetPath)) return 'route_changed';
+          if (!composer.isConnected) return 'composer_gone';
+          return '';
+        };
+        const preInjectBlocked = submitBlockedReason();
+        if (preInjectBlocked) {
+          jobRec.cancelled = true;
+          return JSON.stringify({ ok: false, status: preInjectBlocked, error: '发送前校验未通过（' + preInjectBlocked + '），未注入未发送' });
         }
 
         composer.focus();
@@ -2726,9 +2776,15 @@ enum MuseScripts {
         const trySubmit = (attempt) => {
           try {
             if (submitClicked) return;
+            if (strictGuard) {
+              if (jobRec.submitted) return;
+              if (submitBlockedReason()) { jobRec.cancelled = true; return; }
+            }
             if (adapter.preferEnterSubmit && attempt === 0) {
               submitClicked = true;
+              jobRec.submitted = true;
               dispatchEnter();
+              if (strictGuard) return;
               setTimeout(() => {
                 try {
                   const curBlocks = collectBaseline().texts;
@@ -2744,8 +2800,10 @@ enum MuseScripts {
             const sendBtn = findSendBtn(attempt >= 8);
             if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
               submitClicked = true;
+              jobRec.submitted = true;
               composer.focus();
               clickSendButton(sendBtn);
+              if (strictGuard) return;
               setTimeout(() => {
                 try {
                   const curBlocks = collectBaseline().texts;
@@ -2758,7 +2816,9 @@ enum MuseScripts {
               return;
             }
             if (attempt < 40) { setTimeout(() => trySubmit(attempt + 1), 100); return; }
+            if (strictGuard && submitBlockedReason()) { jobRec.cancelled = true; return; }
             submitClicked = true;
+            jobRec.submitted = true;
             dispatchEnter();
           } catch (_) {}
         };
@@ -2772,12 +2832,25 @@ enum MuseScripts {
 """#.replacingOccurrences(of: "__PAYLOAD__", with: payloadJson)
   }
 
-  static func buildStopGroupWebViewJs(adapter: SiteAdapterConfig) -> String {
+  static func buildStopGroupWebViewJs(adapter: SiteAdapterConfig, cancelPendingGroupJobs: Bool = false) -> String {
     let aJson = jsonString(adapter)
     return """
     (() => {
       try {
         const adapter = \(aJson);
+        // PoC: stopping also revokes any not-yet-submitted group job in this
+        // view, so a delayed submit cannot fire after the stop (P05).
+        let cancelledJobs = 0;
+        if (\(cancelPendingGroupJobs ? "true" : "false")) {
+          if (typeof window.__museCancelGroupJobs === 'function') {
+            cancelledJobs = window.__museCancelGroupJobs() || 0;
+          } else {
+            for (const id of Object.keys(window.__museGroupJobs || {})) {
+              const j = window.__museGroupJobs[id];
+              if (j && !j.submitted) { j.cancelled = true; cancelledJobs++; }
+            }
+          }
+        }
         const isVis = (el) => {
           if (!el || !el.isConnected) return false;
           const r = el.getBoundingClientRect();
@@ -2792,7 +2865,7 @@ enum MuseScripts {
           if (!sel) continue;
           try {
             for (const b of document.querySelectorAll(sel)) {
-              if (!b.disabled && isVis(b)) { b.click(); return JSON.stringify({ clicked: true }); }
+              if (!b.disabled && isVis(b)) { b.click(); return JSON.stringify({ clicked: true, cancelledJobs }); }
             }
           } catch (_) {}
         }
@@ -2801,12 +2874,12 @@ enum MuseScripts {
           const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
           if (/^(?:stop|停止|停止生成|中止|abort|cancel generation)$/.test(lbl) || /stop\\s+(?:generating|streaming|response)|停止生成/.test(lbl)) {
             b.click();
-            return JSON.stringify({ clicked: true });
+            return JSON.stringify({ clicked: true, cancelledJobs });
           }
         }
-        return JSON.stringify({ clicked: false });
+        return JSON.stringify({ clicked: false, cancelledJobs });
       } catch (_) {
-        return JSON.stringify({ clicked: false });
+        return JSON.stringify({ clicked: false, cancelledJobs });
       }
     })();
     """
