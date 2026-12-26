@@ -283,10 +283,13 @@ describe("PoC poll new-turn gate (retry attribution)", () => {
   it("same-path URL alone never allows sampling in strict mode", () => {
     assert.ok(poll.includes("const urlOnlyOk = urlMatch === true && !job.strictGuard;"));
   });
-  it("strict sampling requires a non-baseline user-role turn node", () => {
-    assert.ok(poll.includes("const strictNewTurn = Boolean(userTurnBox) && !isBaselineNode(userTurnBox)"));
-    assert.ok(poll.includes('[data-message-author-role="user"]'));
+  it("strict sampling requires prompt-signature sequence growth", () => {
+    assert.ok(poll.includes("promptSigNodeCount > (job.baselinePromptSigNodeCount || 0)"));
     assert.ok(poll.includes("job.strictGuard ? strictNewTurn"));
+    assert.ok(swift.includes("baselinePromptSigNodeCount"));
+  });
+  it("assistant quoting the prompt is excluded from anchor search", () => {
+    assert.ok(poll.includes("if (job.strictGuard && isAssistantNode(el)) continue;"));
   });
   it("needle/head counts alone do not open strict sampling", () => {
     assert.ok(!poll.includes("job.strictGuard ? hasNewUserTurn"));

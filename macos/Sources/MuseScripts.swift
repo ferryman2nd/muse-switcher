@@ -2534,6 +2534,18 @@ enum MuseScripts {
           return count;
         };
         const baselineStatusBusyCount = countStatusBusyWords();
+        const baselinePromptSigNodeCount = (() => {
+          const asstSel = '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant" i]';
+          const needleP = promptNeedle.length > 24 ? promptNeedle.slice(0, 24) : promptNeedle;
+          const headP = promptHead.length > 24 ? promptHead.slice(0, 24) : promptHead;
+          const sig = (t) => Boolean(t && ((promptNeedle && t.includes(promptNeedle)) || (needleP.length >= 6 && t.includes(needleP)) || (promptHead && t.includes(promptHead)) || (headP.length >= 8 && t.includes(headP))));
+          let n = 0;
+          for (const el of baselineInfo.els) {
+            try { if (el.matches && el.matches(asstSel)) continue; if (el.closest && el.closest(asstSel)) continue; } catch (_) {}
+            if (sig(getNodeText(el))) n++;
+          }
+          return n;
+        })();
         // v6.3 send-retry dedupe: a stalled_retry re-runs this script
         // with the same jobId. Preserve the original baseline/job so a
         // retry can click send again without injecting a duplicate
@@ -2581,7 +2593,7 @@ enum MuseScripts {
           lastBaselineEl,
           baselineMainText, baselineMainNorm, baselineBlockNorms,
           baselineLines: new Set(baselineMainText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)),
-          baselineMarkerCount, baselineNeedleCount, baselineHeadCount, baselineStatusBusyCount,
+          baselineMarkerCount, baselineNeedleCount, baselineHeadCount, baselineStatusBusyCount, baselinePromptSigNodeCount,
           netStartSeq: (window.__museNet && window.__museNet.seq) || 0,
           netStartAt: Date.now(), startedAt: Date.now(), lastDomMutAt: Date.now(),
           observer: null, lastText: '', lastChangedAt: Date.now(), lockedThreadPath: '', cancelled: false, submitted: false, strictGuard, expectedPath, sessionGen, startPath: location.pathname || '', startThreadId: (() => { const m = (location.pathname || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/); const id = m ? m[1] : ''; return /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(id) ? '' : id; })()
@@ -2626,6 +2638,7 @@ enum MuseScripts {
             jobRec.baselineMarkerCount = 0;
             jobRec.baselineNeedleCount = 0;
             jobRec.baselineHeadCount = 0;
+            jobRec.baselinePromptSigNodeCount = 0;
             jobRec.lastText = recoverLastText || '';
             jobRec.lastChangedAt = Date.now();
             jobRec.lockedThreadPath = /\/(?:c|chat|thread|s)\/(?:new|new-chat|new_chat|create|draft|undefined|null)(?:\/|$)/i.test(location.pathname || '') ? '' : (location.pathname || '');
@@ -3707,9 +3720,16 @@ enum MuseScripts {
             || (headPrefix.length >= 8 && txt.includes(headPrefix))
           )
         );
+        const assistantNodeSel = '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant" i]';
+        const isAssistantNode = (el) => {
+          try { return Boolean(el && ((el.matches && el.matches(assistantNodeSel)) || (el.closest && el.closest(assistantNodeSel)))); }
+          catch (_) { return false; }
+        };
+        const promptSigNodeCount = allNodes.filter((el) => !isAssistantNode(el) && matchesPromptSig(getNodeText(el))).length;
         if (needlePrefix || headPrefix || hasNewMarker) {
           for (let i = allNodes.length - 1; i >= 0; i--) {
             const el = allNodes[i];
+            if (job.strictGuard && isAssistantNode(el)) continue;
             const rawT = getNodeText(el);
             if (!rawT) continue;
             if (isBaselineNode(el) && (!hasNewUserTurn || isOldBaselineText(rawT))) continue;
@@ -3724,6 +3744,7 @@ enum MuseScripts {
             while ((tNode = walker.nextNode())) {
               const p = tNode.parentElement;
               if (!p || isExcluded(p)) continue;
+              if (job.strictGuard && isAssistantNode(p)) continue;
               const v = (tNode.nodeValue || '').trim();
               if (!v) continue;
               if (isBaselineNode(p) && (!hasNewUserTurn || isOldBaselineText(v))) continue;
@@ -3893,14 +3914,8 @@ enum MuseScripts {
         // Strict: needle/head/marker counts can be triggered by the
         // previous reply quoting the prompt; only a non-baseline new
         // user-turn node proves this round was established.
-        const strictNewTurn = Boolean(userTurnBox) && !isBaselineNode(userTurnBox) && (() => {
-          try {
-            const sel = '[data-message-author-role="user"], [data-role="user"], [data-testid="user-message"]';
-            return Boolean(userTurnBox.matches && userTurnBox.matches(sel))
-              || Boolean(userTurnBox.closest && userTurnBox.closest(sel))
-              || Boolean(userTurnBox.querySelector && userTurnBox.querySelector(sel));
-          } catch (_) { return false; }
-        })();
+        const strictNewTurn = Boolean(userTurnBox) && !isAssistantNode(userTurnBox)
+          && promptSigNodeCount > (job.baselinePromptSigNodeCount || 0);
         const newTurnOk = job.strictGuard ? strictNewTurn : hasNewUserTurn;
         const candidateAllowed = urlOnlyOk || (staleBoundRecovery && (!job.strictGuard || strictNewTurn)) || ((job.strictGuard ? strictNewTurn : (anchorConfirmed || hasNewUserTurn)) && anchorThreadOk);
         if (!candidateAllowed) { diagState.pollutionGuard = 'blocked_streaming_update'; diagState.blockedStreamingUpdate = true; }
