@@ -5628,6 +5628,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         return nil
       }
 
+      let sentBaselineMessageIds = sendObj["baselineMessageIds"] as? [String]
       groupContextSynced[syncKey] = fp
       updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: "", error: .some(nil), expectedMsgGen: expectedMsgGen)
 
@@ -5767,7 +5768,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
               if isCancelled() { return nil }
               try? await Task.sleep(nanoseconds: 350_000_000)
             }
-            let recJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments, recoverOnly: true, recoverLastText: lastRealText, strictGuard: pocMuseMember, expectedPath: boundThreadUrl.flatMap { URL(string: $0)?.path } ?? expectedSendPath, sessionGen: sessionGenAtStart)
+            let recJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments, recoverOnly: true, recoverLastText: lastRealText, strictGuard: pocMuseMember, expectedPath: boundThreadUrl.flatMap { URL(string: $0)?.path } ?? expectedSendPath, sessionGen: sessionGenAtStart, baselineMessageIdsOverride: sentBaselineMessageIds)
             let navRecRes = (await evalJsonObj(recJs)) ?? [:]
             if pocMuseMember && ["recover_anchor_not_found", "cancelled", "logged_out", "wrong_host", "no_composer"].contains((navRecRes["status"] as? String) ?? "") {
               if isCancelled() { return nil }
@@ -5807,7 +5808,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
               try? await Task.sleep(nanoseconds: 350_000_000)
             }
             try? await Task.sleep(nanoseconds: 500_000_000)
-            let recJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments, recoverOnly: true, recoverLastText: lastRealText, strictGuard: pocMuseMember, expectedPath: boundThreadUrl.flatMap { URL(string: $0)?.path } ?? expectedSendPath, sessionGen: sessionGenAtStart)
+            let recJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments, recoverOnly: true, recoverLastText: lastRealText, strictGuard: pocMuseMember, expectedPath: boundThreadUrl.flatMap { URL(string: $0)?.path } ?? expectedSendPath, sessionGen: sessionGenAtStart, baselineMessageIdsOverride: sentBaselineMessageIds)
             let recRes = (await evalJsonObj(recJs)) ?? [:]
             if ["recover_anchor_not_found", "cancelled", "logged_out", "wrong_host", "no_composer"].contains((recRes["status"] as? String) ?? "") {
               if POC_GROUP_WEBVIEW_ENABLED {

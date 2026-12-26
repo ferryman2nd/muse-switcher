@@ -2236,8 +2236,8 @@ enum MuseScripts {
 """#.replacingOccurrences(of: "__PAYLOAD__", with: payloadJson)
   }
 
-  static func buildGroupSendJs(adapter: SiteAdapterConfig, jobId: String, promptText: String, attachments: [GroupChatAttachment] = [], recoverOnly: Bool = false, recoverLastText: String = "", strictGuard: Bool = false, expectedPath: String = "", sessionGen: Int = 0) -> String {
-    let payloadJson = "{\"adapter\":\(jsonString(adapter)),\"jobId\":\(jsonString(jobId)),\"promptText\":\(jsonString(promptText)),\"attachments\":\(jsonString(attachments)),\"recoverOnly\":\(recoverOnly ? "true" : "false"),\"recoverLastText\":\(jsonString(recoverLastText)),\"strictGuard\":\(strictGuard ? "true" : "false"),\"expectedPath\":\(jsonString(expectedPath)),\"sessionGen\":\(sessionGen)}"
+  static func buildGroupSendJs(adapter: SiteAdapterConfig, jobId: String, promptText: String, attachments: [GroupChatAttachment] = [], recoverOnly: Bool = false, recoverLastText: String = "", strictGuard: Bool = false, expectedPath: String = "", sessionGen: Int = 0, baselineMessageIdsOverride: [String]? = nil) -> String {
+    let payloadJson = "{\"adapter\":\(jsonString(adapter)),\"jobId\":\(jsonString(jobId)),\"promptText\":\(jsonString(promptText)),\"attachments\":\(jsonString(attachments)),\"recoverOnly\":\(recoverOnly ? "true" : "false"),\"recoverLastText\":\(jsonString(recoverLastText)),\"strictGuard\":\(strictGuard ? "true" : "false"),\"expectedPath\":\(jsonString(expectedPath)),\"sessionGen\":\(sessionGen),\"baselineMessageIdsOverride\":\(baselineMessageIdsOverride.map { jsonString($0) } ?? "null")}"
     return #"""
     (() => {
       try {
@@ -2650,22 +2650,9 @@ enum MuseScripts {
             jobRec.baselineNeedleCount = 0;
             jobRec.baselineHeadCount = 0;
             jobRec.baselinePromptSigNodeCount = 0;
-            jobRec.baselineMessageIds = (() => {
-              const rows = []; const seen = new Set();
-              try {
-                for (const el of getSearchRoot().querySelectorAll('[data-message-id][data-message-role]')) {
-                  const id = el.getAttribute('data-message-id');
-                  if (!id || seen.has(id)) continue;
-                  seen.add(id);
-                  rows.push({ id, role: (el.getAttribute('data-message-role') || '').toLowerCase(), el });
-                }
-              } catch (_) {}
-              let cut = rows.length;
-              for (let i = rows.length - 1; i >= 0; i--) {
-                if (rows[i].role === 'user' && getNodeText(rows[i].el).includes(promptNeedle)) { cut = i; break; }
-              }
-              return rows.slice(0, cut).map((r) => r.id);
-            })();
+            jobRec.baselineMessageIds = Array.isArray(__args.baselineMessageIdsOverride)
+              ? __args.baselineMessageIdsOverride.slice()
+              : baselineMessageIds.slice();
             jobRec.lastText = recoverLastText || '';
             jobRec.lastChangedAt = Date.now();
             jobRec.lockedThreadPath = /\/(?:c|chat|thread|s)\/(?:new|new-chat|new_chat|create|draft|undefined|null)(?:\/|$)/i.test(location.pathname || '') ? '' : (location.pathname || '');
@@ -2882,7 +2869,7 @@ enum MuseScripts {
         };
         const submitDelay = attachedImagesCount > 0 ? 360 : 60;
         Promise.resolve().then(() => { setTimeout(() => trySubmit(0), submitDelay); });
-        return JSON.stringify({ ok: true, status: skipInject ? 'resend_click' : 'sent', stage: skipInject ? 'send_click' : 'inject', error: '' });
+        return JSON.stringify({ ok: true, status: skipInject ? 'resend_click' : 'sent', stage: skipInject ? 'send_click' : 'inject', error: '', baselineMessageIds: jobRec.baselineMessageIds || [] });
       } catch (err) {
         return JSON.stringify({ ok: false, status: 'error', error: String(err && (err.message || err)) });
       }
@@ -3958,10 +3945,7 @@ enum MuseScripts {
         const newUserRow = [...messageRows].reverse().find((r) => r.role === 'user' && !baselineIds.has(r.id)
           && messageRows.indexOf(r) > baselineTailIdx && matchesPromptSig(getNodeText(r.el))) || null;
         if (job.strictGuard && newUserRow) userTurnBox = newUserRow.el;
-        const strictNewTurn = messageRows.length > 0
-          ? Boolean(newUserRow)
-          : (Boolean(userTurnBox) && !isAssistantNode(userTurnBox)
-            && promptSigNodeCount > (job.baselinePromptSigNodeCount || 0));
+        const strictNewTurn = Boolean(newUserRow);
         const newTurnOk = job.strictGuard ? strictNewTurn : hasNewUserTurn;
         const candidateAllowed = urlOnlyOk || (staleBoundRecovery && (!job.strictGuard || strictNewTurn)) || ((job.strictGuard ? strictNewTurn : (anchorConfirmed || hasNewUserTurn)) && anchorThreadOk);
         if (!candidateAllowed) { diagState.pollutionGuard = 'blocked_streaming_update'; diagState.blockedStreamingUpdate = true; }
@@ -4001,7 +3985,17 @@ enum MuseScripts {
         // whenever the candidate gate allows it; baseline/old-text
         // filters below still reject pre-existing replies, and a truly
         // unsent prompt produces no fresh candidate.
-        if (candidateAllowed) {
+        if (candidateAllowed && job.strictGuard && newUserRow) {
+          const parts = [];
+          for (let i = messageRows.indexOf(newUserRow) + 1; i < messageRows.length; i++) {
+            if (messageRows[i].role === 'user') break;
+            if (messageRows[i].role !== 'assistant') continue;
+            const prose = messageRows[i].el.querySelector('.prose');
+            const t = prose ? cleanChrome(getNodeText(prose)) : '';
+            if (t) parts.push(t);
+          }
+          if (parts.length > 0) candidateText = parts.join('\n\n');
+        } else if (candidateAllowed) {
           if (confirmedNewTurn) {
             const afterRes = extractAfterUserTurn(searchRoot, userTurnBox);
             const afterDom = cleanChrome(afterRes.text);
