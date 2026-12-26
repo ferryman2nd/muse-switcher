@@ -2534,13 +2534,15 @@ enum MuseScripts {
           return count;
         };
         const baselineStatusBusyCount = countStatusBusyWords();
+        let baselineTailEl = null;
         const baselineMessageIds = (() => {
           const ids = []; const seen = new Set();
           try {
-            for (const el of getSearchRoot().querySelectorAll('[data-message-id][data-message-role]')) {
+            for (const el of getSearchRoot().querySelectorAll(strictGuard ? '[data-message-id]' : '[data-message-id][data-message-role]')) {
               const id = el.getAttribute('data-message-id');
               if (!id || seen.has(id)) continue;
               seen.add(id); ids.push(id);
+              if (strictGuard && !recoverOnly) baselineTailEl = el;
             }
           } catch (_) {}
           return ids;
@@ -2605,7 +2607,7 @@ enum MuseScripts {
           baselineMainText, baselineMainNorm, baselineBlockNorms,
           baselineLines: new Set(baselineMainText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)),
           baselineMarkerCount, baselineNeedleCount, baselineHeadCount, baselineStatusBusyCount, baselinePromptSigNodeCount, baselineMessageIds,
-          baselineTailEl: (() => { try { const rows = getSearchRoot().querySelectorAll('[data-message-id][data-message-role]'); return rows.length ? rows[rows.length - 1] : null; } catch (_) { return null; } })(),
+          baselineTailEl,
           netStartSeq: (window.__museNet && window.__museNet.seq) || 0,
           netStartAt: Date.now(), startedAt: Date.now(), lastDomMutAt: Date.now(),
           observer: null, lastText: '', lastChangedAt: Date.now(), lockedThreadPath: '', cancelled: false, submitted: false, strictGuard, expectedPath, sessionGen, startPath: location.pathname || '', startThreadId: (() => { const m = (location.pathname || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/); const id = m ? m[1] : ''; return /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(id) ? '' : id; })()
@@ -2685,6 +2687,11 @@ enum MuseScripts {
           if (!composer.isConnected) return 'composer_gone';
           return '';
         };
+        if (strictGuard && threadIdOf(expectedPath || '') && baselineMessageIds.length === 0 && baselineBlocks.length === 0) {
+          try { if (jobRec.observer) jobRec.observer.disconnect(); } catch (_) {}
+          delete window.__museGroupJobs[jobId];
+          return JSON.stringify({ ok: false, status: 'retry_soon', error: '已绑定会话历史尚未加载，等待历史行出现后再发送' });
+        }
         const preInjectBlocked = submitBlockedReason();
         if (preInjectBlocked) {
           jobRec.cancelled = true;
@@ -3742,7 +3749,7 @@ enum MuseScripts {
           catch (_) { return false; }
         };
         const promptSigNodeCount = allNodes.filter((el) => !isAssistantNode(el) && matchesPromptSig(getNodeText(el))).length;
-        if (needlePrefix || headPrefix || hasNewMarker) {
+        if (!job.strictGuard && (needlePrefix || headPrefix || hasNewMarker)) {
           for (let i = allNodes.length - 1; i >= 0; i--) {
             const el = allNodes[i];
             if (job.strictGuard && isAssistantNode(el)) continue;
@@ -3753,7 +3760,7 @@ enum MuseScripts {
           }
         }
         let userAnchorEl = userIdx >= 0 ? allNodes[userIdx] : null;
-        if (!userAnchorEl && (needlePrefix || headPrefix || hasNewMarker)) {
+        if (!job.strictGuard && !userAnchorEl && (needlePrefix || headPrefix || hasNewMarker)) {
           try {
             const walker = document.createTreeWalker(searchRoot, 4);
             let tNode;
@@ -3831,13 +3838,45 @@ enum MuseScripts {
           return (ref.compareDocumentPosition(el) & 4) === 0;
         };
 
-        const confirmedNewTurn = Boolean(userTurnBox) && (!isBaselineNode(userTurnBox) || hasNewUserTurn);
+        const messageRows = [];
+        const resolveStrictTurn = () => {
+          const seen = new Set();
+          for (const el of searchRoot.querySelectorAll('[data-message-id]')) {
+            const id = el.getAttribute('data-message-id');
+            if (!id || seen.has(id)) return null;
+            seen.add(id);
+            messageRows.push({ id, role: (el.getAttribute('data-message-role') || '').toLowerCase(), el });
+          }
+          const base = job.baselineMessageIds;
+          if (!Array.isArray(base)) return null;
+          let start = 0;
+          if (base.length) {
+            const tail = base[base.length - 1];
+            const pos = messageRows.findIndex(r => r.id === tail || r.el === job.baselineTailEl);
+            if (pos < 0) return null;
+            start = pos + 1;
+          }
+          for (let i = start; i < messageRows.length; i++) {
+            const row = messageRows[i];
+            if (row.role === 'assistant') continue;
+            if (row.role !== 'user' || base.includes(row.id) || isBaselineNode(row.el)) return null;
+            const paragraphs = Array.from(row.el.querySelectorAll('p'));
+            const body = paragraphs.length ? paragraphs.map(getNodeText).join(' ') : getNodeText(row.el);
+            return promptNormWs && normWs(body) === promptNormWs ? row : null;
+          }
+          return null;
+        };
+        const newUserRow = job.strictGuard ? resolveStrictTurn() : null;
+        const strictNewTurn = Boolean(newUserRow);
+        if (job.strictGuard) userTurnBox = newUserRow && newUserRow.el;
+        const confirmedNewTurn = job.strictGuard ? strictNewTurn
+          : Boolean(userTurnBox) && (!isBaselineNode(userTurnBox) || hasNewUserTurn);
         // v6.5 evidence grading: only a new user-turn DOM node or the
         // full end marker inside the message column proves delivery.
         // Sidebar titles, composer text and needle/head question lines
         // do not; they produced anchorConfirmed=true while Anna's
         // message still showed 仍在傳送中 and no new chat existed.
-        const anchorConfirmed = confirmedNewTurn || hasNewMarker;
+        const anchorConfirmed = confirmedNewTurn || (!job.strictGuard && hasNewMarker);
         const anchorEvidence = confirmedNewTurn
           ? 'user_turn'
           : hasNewMarker
@@ -3912,7 +3951,7 @@ enum MuseScripts {
         // turn in the message column, or end marker + needle + head
         // all newly present. Generic end marker alone (present in
         // every group chat) and precheck evidence never rebind.
-        const strongRecoveryEvidence = (confirmedNewTurn && userTurnSigMatch)
+        const strongRecoveryEvidence = job.strictGuard ? strictNewTurn : (confirmedNewTurn && userTurnSigMatch)
           || (hasNewMarker && hasNewNeedle && hasNewHead);
         const staleBoundRecovery = boundStaleCheck && strongRecoveryEvidence;
         if (staleBoundRecovery) {
@@ -3930,32 +3969,6 @@ enum MuseScripts {
         // Strict: needle/head/marker counts can be triggered by the
         // previous reply quoting the prompt; only a non-baseline new
         // user-turn node proves this round was established.
-        const messageRows = (() => {
-          const rows = []; const seen = new Set();
-          try {
-            for (const el of searchRoot.querySelectorAll('[data-message-id][data-message-role]')) {
-              const id = el.getAttribute('data-message-id');
-              if (!id || seen.has(id)) continue;
-              seen.add(id);
-              rows.push({ id, role: (el.getAttribute('data-message-role') || '').toLowerCase(), el });
-            }
-          } catch (_) {}
-          return rows;
-        })();
-        const baselineIds = new Set(job.baselineMessageIds || []);
-        const baselineTailIdx = messageRows.reduce((acc, r, i) => baselineIds.has(r.id) ? i : acc, -1);
-        const afterTailNode = (el) => {
-          const tail = job.baselineTailEl;
-          if (!tail || !tail.isConnected) return true;
-          if (el === tail || tail.contains(el)) return false;
-          try { return Boolean(tail.compareDocumentPosition(el) & 4); } catch (_) { return false; }
-        };
-        const baselineIdList = job.baselineMessageIds || [];
-        const baselineTailMissing = baselineIdList.length > 0 && !messageRows.some((r) => r.id === baselineIdList[baselineIdList.length - 1]);
-        const newUserRow = baselineTailMissing ? null : messageRows.find((r, i) => r.role === 'user' && !baselineIds.has(r.id)
-          && i > baselineTailIdx && afterTailNode(r.el) && matchesPromptSig(getNodeText(r.el))) || null;
-        if (job.strictGuard && newUserRow) userTurnBox = newUserRow.el;
-        const strictNewTurn = Boolean(newUserRow);
         const newTurnOk = job.strictGuard ? strictNewTurn : hasNewUserTurn;
         const candidateAllowed = urlOnlyOk || (staleBoundRecovery && (!job.strictGuard || strictNewTurn)) || ((job.strictGuard ? strictNewTurn : (anchorConfirmed || hasNewUserTurn)) && anchorThreadOk);
         if (!candidateAllowed) { diagState.pollutionGuard = 'blocked_streaming_update'; diagState.blockedStreamingUpdate = true; }
@@ -3999,7 +4012,7 @@ enum MuseScripts {
           const parts = [];
           for (let i = messageRows.indexOf(newUserRow) + 1; i < messageRows.length; i++) {
             if (messageRows[i].role === 'user') break;
-            if (messageRows[i].role !== 'assistant') continue;
+            if (messageRows[i].role !== 'assistant') break;
             const prose = messageRows[i].el.querySelector('.prose');
             const t = prose ? cleanChrome(getNodeText(prose)) : '';
             if (t) parts.push(t);

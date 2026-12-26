@@ -147,7 +147,10 @@ function makeWorld() {
     if (sel.includes("button")) return [sendBtn, stopBtn];
     return [];
   };
-  column.querySelectorAll = () => [];
+  const historyRow = makeEl("div", { width: 600, height: 40 });
+  historyRow.attrs["data-message-id"] = "hist1";
+  historyRow.attrs["data-message-role"] = "assistant";
+  column.querySelectorAll = (sel: string) => sel.includes("data-message-id") ? [historyRow] : [];
 
   let pageText = "";
   const timers: Array<{ at: number; fn: () => void }> = [];
@@ -283,10 +286,39 @@ describe("PoC poll new-turn gate (retry attribution)", () => {
   it("same-path URL alone never allows sampling in strict mode", () => {
     assert.ok(poll.includes("const urlOnlyOk = urlMatch === true && !job.strictGuard;"));
   });
-  it("strict sampling requires prompt-signature sequence growth", () => {
-    assert.ok(poll.includes("!baselineIds.has(r.id)")); assert.ok(swift.includes("baselineMessageIds"));
-    assert.ok(poll.includes("job.strictGuard ? strictNewTurn"));
-    assert.ok(swift.includes("baselinePromptSigNodeCount"));
+  function row(id: string, role: string, text: string) {
+    return { id, text,
+      getAttribute: (key: string) => key === "data-message-id" ? id : role,
+      querySelectorAll: (selector: string) => selector === "p" ? [{ text }] : [] };
+  }
+  type Row = ReturnType<typeof row>;
+  function selected(rows: Row[], base: string[], oldTail?: Row) {
+    const start = poll.indexOf("const messageRows = [];");
+    const end = poll.indexOf("const strictNewTurn =", start);
+    assert.ok(start >= 0 && end > start, "poll turn resolver found");
+    return vm.runInNewContext(poll.slice(start, end) + "\nnewUserRow?.id ?? null", {
+      job: { strictGuard: true, baselineMessageIds: base, baselineTailEl: oldTail },
+      searchRoot: { querySelectorAll: () => rows },
+      getNodeText: (el: { text: string }) => el.text,
+      normWs: (x: string) => x.trim().replace(/\s+/g, " "),
+      promptNormWs: "Swift",
+      isBaselineNode: (el: Row) => el === oldTail,
+    }, { timeout: 500 });
+  }
+  it("does not reinterpret a renamed old user as a retry", () => {
+    const old = row("u1", "user", "Swift");
+    const late = row("a1", "assistant", "first response");
+    assert.equal(selected([old, late], ["temp"], old), null);
+    assert.equal(selected([old, late], ["temp"]), null);
+    assert.equal(selected([old, late, row("u2", "user", "Swift")], ["temp"], old), "u2");
+  });
+  it("keeps the first new user and rejects a different prompt containing the same word", () => {
+    const first = row("u1", "user", "Swift");
+    const other = row("u2", "user", "Swift More details please.");
+    assert.equal(selected([first, other], []), "u1");
+    assert.equal(selected([other], []), null);
+    assert.equal(selected([first, other], ["u1"]), null);
+    assert.equal(selected([row("a1", "assistant", "Swift")], []), null);
   });
   it("assistant quoting the prompt is excluded from anchor search", () => {
     assert.ok(poll.includes("if (job.strictGuard && isAssistantNode(el)) continue;"));
