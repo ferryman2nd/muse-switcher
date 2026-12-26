@@ -3800,7 +3800,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     case "deleteGroupChat":
       guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("群聊不存在") }
       let hadActiveGroupTurn = store.groupChats[idx].messages.contains {
-        $0.role == "assistant" && ($0.status == "queued" || $0.status == "sending" || $0.status == "streaming")
+        $0.role == "assistant" && $0.sender?.kind == "muse" && ($0.status == "sending" || $0.status == "streaming")
       }
       cancelGroupTasksOnly(groupId: gid)
       if POC_GROUP_WEBVIEW_ENABLED && hadActiveGroupTurn {
@@ -3847,7 +3847,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("群聊不存在") }
       let keep = (args.count > 1 ? args[1] as? Bool : nil) ?? true
       let hadActiveGroupTurn = store.groupChats[idx].messages.contains {
-        $0.role == "assistant" && ($0.status == "queued" || $0.status == "sending" || $0.status == "streaming")
+        $0.role == "assistant" && $0.sender?.kind == "muse" && ($0.status == "sending" || $0.status == "streaming")
       }
       cancelGroupTasksOnly(groupId: gid)
       for m in store.groupChats[idx].messages { messageTurnGen.removeValue(forKey: m.id) }
@@ -4601,6 +4601,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   }
 
   private func stopGroupGeneration(groupId: String) -> ManagerSnapshot {
+    let hadActiveMuseTurn = store.groupChats.first(where: { $0.id == groupId })?.messages.contains {
+      $0.role == "assistant" && $0.sender?.kind == "muse" && ($0.status == "sending" || $0.status == "streaming")
+    } ?? false
     cancelGroupTasksOnly(groupId: groupId)
     if let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }) {
       for i in store.groupChats[gIdx].messages.indices {
@@ -4608,11 +4611,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         if store.groupChats[gIdx].messages[i].role == "assistant" && (st == "queued" || st == "sending" || st == "streaming") {
           store.groupChats[gIdx].messages[i].status = "stopped"
           store.groupChats[gIdx].messages[i].error = POC_GROUP_WEBVIEW_ENABLED
+            && store.groupChats[gIdx].messages[i].sender?.kind == "muse"
+            && st != "queued"
             ? "已停止本地采集；未点击页面停止按钮，远端旁聊可能仍在生成（P05b 未满足）" : nil
         }
       }
     }
-    notice = POC_GROUP_WEBVIEW_ENABLED
+    notice = POC_GROUP_WEBVIEW_ENABLED && hadActiveMuseTurn
       ? "已停止本地采集，未点击页面停止按钮，远端旁聊可能仍在生成"
       : "已停止本轮群聊生成"
     return persistAndEmit()
@@ -4880,7 +4885,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     store.groupChats[gIdx].messages[mIdx].status = "queued"
     store.groupChats[gIdx].messages[mIdx].content = ""
     store.groupChats[gIdx].messages[mIdx].error = nil
-    if POC_GROUP_WEBVIEW_ENABLED {
+    if POC_GROUP_WEBVIEW_ENABLED && sender.kind == "muse" {
       notice = "已停止本地采集并重试；未点击页面停止按钮，旧旁聊远端可能仍在生成"
     }
     let snap = persistAndEmit()
@@ -4901,10 +4906,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
        let stopJs = targetedGroupStopJs(groupId: groupId, messageId: messageId, accountId: sender.id, entry: entry) {
       entry.webView.evaluateJavaScript(stopJs, completionHandler: nil)
     }
+    let wasActiveMuseTurn = store.groupChats[gIdx].messages[mIdx].sender?.kind == "muse"
+      && store.groupChats[gIdx].messages[mIdx].status != "queued"
     messageTurnGen[messageId, default: 0] += 1
     activeGroupJobByMsg.removeValue(forKey: messageId)
     store.groupChats[gIdx].messages[mIdx].status = "stopped"
-    store.groupChats[gIdx].messages[mIdx].error = POC_GROUP_WEBVIEW_ENABLED
+    store.groupChats[gIdx].messages[mIdx].error = POC_GROUP_WEBVIEW_ENABLED && wasActiveMuseTurn
       ? "已跳过该成员并停止本地采集；未点击页面停止按钮，远端旁聊可能仍在生成" : "已跳过该成员"
     return persistAndEmit()
   }
@@ -4938,7 +4945,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     store.groupChats[gIdx].messages[mIdx].status = "queued"
     store.groupChats[gIdx].messages[mIdx].content = ""
     store.groupChats[gIdx].messages[mIdx].error = nil
-    if POC_GROUP_WEBVIEW_ENABLED {
+    if POC_GROUP_WEBVIEW_ENABLED && prevStopTarget != nil {
       notice = "已改派并停止本地采集；未点击旧账号页面停止按钮，旧旁聊远端可能仍在生成"
     }
     let snap = persistAndEmit()

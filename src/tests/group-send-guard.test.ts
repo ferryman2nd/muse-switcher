@@ -453,7 +453,20 @@ describe("PoC strict group send guard", () => {
     assert.equal(w.sandbox.__museGroupJobs.job_p.cancelled, true);
   });
 
-  it("stop after submit still clicks the stop button", async () => {
+  it("PoC fail-closed stop after submit still never clicks (P05 real scenario)", async () => {
+    const w = makeWorld();
+    w.sandbox.__museGroupJobs = { job_s: { submitted: true, cancelled: false } };
+    w.location.pathname = "/thread/formal";
+    const stop = w.runStop(true, {
+      cancelJobIds: ["job_s"], expectedPath: "/thread/formal", sessionGen: 0, clickStopButton: false,
+    });
+    assert.equal(stop.clicked, false);
+    assert.equal(stop.blocked, "remote_stop_unproven");
+    assert.equal(stop.cancelledJobs, 0);
+    assert.equal(w.stopBtn.clicks, 0);
+  });
+
+  it("baseline stop after submit still clicks the stop button (flag-off/relay)", async () => {
     const w = makeWorld();
     w.runSend();
     await w.flush();
