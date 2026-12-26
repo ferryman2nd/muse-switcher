@@ -3887,8 +3887,8 @@ enum MuseScripts {
         }
         // PoC strict: same-path URL match alone never proves a new user
         // turn; retrying in a still-generating side chat would capture
-        // the previous reply as the retry result. Require new-turn
-        // evidence (marker/needle/head count increased) before sampling.
+        // the previous reply as the retry result. Require a proven new
+        // user-turn node (below) before sampling.
         const urlOnlyOk = urlMatch === true && !job.strictGuard;
         // Strict: needle/head/marker counts can be triggered by the
         // previous reply quoting the prompt; only a non-baseline new
@@ -3902,7 +3902,7 @@ enum MuseScripts {
           } catch (_) { return false; }
         })();
         const newTurnOk = job.strictGuard ? strictNewTurn : hasNewUserTurn;
-        const candidateAllowed = urlOnlyOk || staleBoundRecovery || ((job.strictGuard ? strictNewTurn : (anchorConfirmed || hasNewUserTurn)) && anchorThreadOk);
+        const candidateAllowed = urlOnlyOk || (staleBoundRecovery && (!job.strictGuard || strictNewTurn)) || ((job.strictGuard ? strictNewTurn : (anchorConfirmed || hasNewUserTurn)) && anchorThreadOk);
         if (!candidateAllowed) { diagState.pollutionGuard = 'blocked_streaming_update'; diagState.blockedStreamingUpdate = true; }
         if (anchorConfirmed && anchorThreadOk && currentThreadId) {
           // Anchor-proven page wins over a stale locked path, but
