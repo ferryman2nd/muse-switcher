@@ -323,6 +323,11 @@ assert(
   "macOS PoC stop is fail-closed: revokes pending jobs, never clicks page stop button (P05)"
 );
 
+assert(
+  macScriptsGuard.includes("const urlOnlyOk = urlMatch === true && !job.strictGuard;"),
+  "macOS PoC poll sampling requires new user-turn evidence, same-path URL alone never captures previous reply"
+);
+
 console.log(`[audit:gate] ${checks.length} passed, ${errors.length} failed.`);
 if (errors.length > 0) {
   for (const e of errors) console.error("  " + e);

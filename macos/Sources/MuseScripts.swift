@@ -3885,7 +3885,24 @@ enum MuseScripts {
           job.lockedThreadPath = currentPath;
           job.boundProvenThreadId = currentThreadId;
         }
-        const candidateAllowed = urlMatch === true || staleBoundRecovery || ((anchorConfirmed || hasNewUserTurn) && anchorThreadOk);
+        // PoC strict: same-path URL match alone never proves a new user
+        // turn; retrying in a still-generating side chat would capture
+        // the previous reply as the retry result. Require new-turn
+        // evidence (marker/needle/head count increased) before sampling.
+        const urlOnlyOk = urlMatch === true && !job.strictGuard;
+        // Strict: needle/head/marker counts can be triggered by the
+        // previous reply quoting the prompt; only a non-baseline new
+        // user-turn node proves this round was established.
+        const strictNewTurn = Boolean(userTurnBox) && !isBaselineNode(userTurnBox) && (() => {
+          try {
+            const sel = '[data-message-author-role="user"], [data-role="user"], [data-testid="user-message"]';
+            return Boolean(userTurnBox.matches && userTurnBox.matches(sel))
+              || Boolean(userTurnBox.closest && userTurnBox.closest(sel))
+              || Boolean(userTurnBox.querySelector && userTurnBox.querySelector(sel));
+          } catch (_) { return false; }
+        })();
+        const newTurnOk = job.strictGuard ? strictNewTurn : hasNewUserTurn;
+        const candidateAllowed = urlOnlyOk || staleBoundRecovery || ((job.strictGuard ? strictNewTurn : (anchorConfirmed || hasNewUserTurn)) && anchorThreadOk);
         if (!candidateAllowed) { diagState.pollutionGuard = 'blocked_streaming_update'; diagState.blockedStreamingUpdate = true; }
         if (anchorConfirmed && anchorThreadOk && currentThreadId) {
           // Anchor-proven page wins over a stale locked path, but
@@ -3932,7 +3949,7 @@ enum MuseScripts {
             }
           }
 
-          if (!candidateText && (urlMatch === true || confirmedNewTurn || hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
+          if (!candidateText && (urlOnlyOk || confirmedNewTurn || newTurnOk || allNodes.length > (job.baselineCount || 0))) {
             const baseAsstSelector = '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant" i]';
             const assistantSelector = adapterAsst.length ? adapterAsst.join(', ') + ', ' + baseAsstSelector : baseAsstSelector;
             let rawAsstNodes = [];
@@ -3954,9 +3971,9 @@ enum MuseScripts {
             if (collectedAsst.length > 0) candidateText = userTurnBox ? collectedAsst.join('\n\n') : collectedAsst[collectedAsst.length - 1];
           }
 
-          if (!candidateText && !userTurnBox && (urlMatch === true || hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
+          if (!candidateText && !userTurnBox && (urlOnlyOk || newTurnOk || allNodes.length > (job.baselineCount || 0))) {
             for (let i = allNodes.length - 1; i >= 0; i--) {
-              if (urlMatch !== true && i < (job.baselineCount || 0)) continue;
+              if (!urlOnlyOk && i < (job.baselineCount || 0)) continue;
               const el = allNodes[i];
               if (job.baselineEls && job.baselineEls.has(el)) continue;
               if (isBaselineNode(el)) continue;
@@ -3976,8 +3993,8 @@ enum MuseScripts {
 
           if (!candidateText) {
             let sliceStart = -1;
-            if ((hasNewMarker || urlMatch === true) && markerIdx >= 0) sliceStart = markerIdx + endMarker.length;
-            else if ((hasNewNeedle || urlMatch === true) && needleIdx >= 0) sliceStart = needleIdx + job.promptNeedle.length;
+            if (((job.strictGuard ? strictNewTurn : hasNewMarker) || urlOnlyOk) && markerIdx >= 0) sliceStart = markerIdx + endMarker.length;
+            else if (((job.strictGuard ? strictNewTurn : hasNewNeedle) || urlOnlyOk) && needleIdx >= 0) sliceStart = needleIdx + job.promptNeedle.length;
             if (sliceStart >= 0) {
               const after = cleanChrome(fullMain.slice(sliceStart));
               if (after && !isSameAsPrompt(after) && !isOldBaselineText(after)) candidateText = after;

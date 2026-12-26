@@ -278,6 +278,22 @@ const attachment = [
   { dataUrl: "data:image/png;base64,aGVsbG8=", mimeType: "image/png", name: "a.png" },
 ];
 
+describe("PoC poll new-turn gate (retry attribution)", () => {
+  const poll = swift.slice(swift.indexOf("static func buildGroupPollJs"));
+  it("same-path URL alone never allows sampling in strict mode", () => {
+    assert.ok(poll.includes("const urlOnlyOk = urlMatch === true && !job.strictGuard;"));
+  });
+  it("strict sampling requires a non-baseline user-role turn node", () => {
+    assert.ok(poll.includes("const strictNewTurn = Boolean(userTurnBox) && !isBaselineNode(userTurnBox)"));
+    assert.ok(poll.includes('[data-message-author-role="user"]'));
+    assert.ok(poll.includes("job.strictGuard ? strictNewTurn"));
+  });
+  it("needle/head counts alone do not open strict sampling", () => {
+    assert.ok(!poll.includes("job.strictGuard ? hasNewUserTurn"));
+    assert.ok(!poll.includes("job.strictGuard ? confirmedNewTurn"));
+  });
+});
+
 describe("PoC strict group send guard", () => {
   it("submits exactly once and never falls back to Enter", async () => {
     const w = makeWorld();
