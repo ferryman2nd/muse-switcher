@@ -632,6 +632,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let msgGen: Int
   }
   private var activeGroupJobByMsg: [String: GroupJobInfo] = [:]
+  private var confirmedTailRowByBinding: [String: (id: String, role: String, gen: Int)] = [:]
   private var accountErrors: [String: String] = [:]
   private var accountBotStates: [String: String] = [:]
   private var syncingAccountIds: Set<String> = []
@@ -5527,7 +5528,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
         if isCancelled() { return nil }
         if sideChatFailReason.isEmpty {
-          if let adopted = GroupThreadHelper.canAdoptCurrentEmptyThread(probe: probe, patterns: adapter.threadUrlPatterns) {
+          if !pocMuseMember, let adopted = GroupThreadHelper.canAdoptCurrentEmptyThread(probe: probe, patterns: adapter.threadUrlPatterns) {
             boundThreadUrl = adopted
             confirmedNewThreadPath = URL(string: adopted)?.path ?? ""
             saveThreadBinding(adopted)
@@ -5556,7 +5557,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
                   let p2 = (await evalJsonObj(probeJs)) ?? [:]
                   let afterFormal = GroupThreadHelper.probeThreadUrl(probe: p2, patterns: adapter.threadUrlPatterns)
                   let hasComp = (p2["hasComposer"] as? Bool) ?? false
-                  if let newU = afterFormal, newU != beforeFormal {
+                  let beforePath = (probe["pathname"] as? String) ?? ""
+                  let beforeWasFormal = GroupThreadHelper.threadIdFromUrl("https://muse.ai" + beforePath) != nil
+                  if let newU = afterFormal, !beforeWasFormal || GroupThreadHelper.threadIdFromUrl(newU) != GroupThreadHelper.threadIdFromUrl("https://muse.ai" + beforePath) {
                     boundThreadUrl = newU
                     confirmedNewThreadPath = ((p2["messageNodeCount"] as? Int) ?? -1) == 0 ? (URL(string: newU)?.path ?? "") : ""
                     saveThreadBinding(newU)
@@ -5599,7 +5602,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         strictGuard: pocMuseMember,
         expectedPath: expectedSendPath,
         sessionGen: sessionGenAtStart,
-        confirmedNewThreadPath: confirmedNewThreadPath
+        confirmedNewThreadPath: confirmedNewThreadPath,
+        priorRowId: confirmedTailRowByBinding["\(groupId)|\(member.key.id)|\(GroupThreadHelper.threadIdFromUrl("https://muse.ai" + expectedSendPath) ?? expectedSendPath)"]?.gen == sessionGenAtStart ? (confirmedTailRowByBinding["\(groupId)|\(member.key.id)|\(GroupThreadHelper.threadIdFromUrl("https://muse.ai" + expectedSendPath) ?? expectedSendPath)"]?.id ?? "") : "",
+        priorRowRole: confirmedTailRowByBinding["\(groupId)|\(member.key.id)|\(GroupThreadHelper.threadIdFromUrl("https://muse.ai" + expectedSendPath) ?? expectedSendPath)"]?.role ?? ""
       )
 
       var sendObj: [String: Any] = [:]
@@ -5668,6 +5673,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let isTransient = (pObj["transient"] as? Bool) ?? false
         let txt = ((pObj["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let diag = pObj["diag"] as? [String: Any]
+        if pocMuseMember, let tailId = diag?["tailRowId"] as? String, !tailId.isEmpty {
+          confirmedTailRowByBinding["\(groupId)|\(member.key.id)|\(GroupThreadHelper.threadIdFromUrl("https://muse.ai" + expectedSendPath) ?? expectedSendPath)"] = (id: tailId, role: (diag?["tailRowRole"] as? String) ?? "", gen: sessionGenAtStart)
+        }
         let jsLocationHref = diag?["locationHref"] as? String
         let jsThreadIdRaw = diag?["jsThreadId"] as? String
         let jsThreadId = (jsThreadIdRaw?.isEmpty == false) ? jsThreadIdRaw : nil

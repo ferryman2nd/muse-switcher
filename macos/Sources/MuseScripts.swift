@@ -2236,8 +2236,8 @@ enum MuseScripts {
 """#.replacingOccurrences(of: "__PAYLOAD__", with: payloadJson)
   }
 
-  static func buildGroupSendJs(adapter: SiteAdapterConfig, jobId: String, promptText: String, attachments: [GroupChatAttachment] = [], recoverOnly: Bool = false, recoverLastText: String = "", strictGuard: Bool = false, expectedPath: String = "", sessionGen: Int = 0, baselineMessageIdsOverride: [String]? = nil, confirmedNewThreadPath: String = "") -> String {
-    let payloadJson = "{\"adapter\":\(jsonString(adapter)),\"jobId\":\(jsonString(jobId)),\"promptText\":\(jsonString(promptText)),\"attachments\":\(jsonString(attachments)),\"recoverOnly\":\(recoverOnly ? "true" : "false"),\"recoverLastText\":\(jsonString(recoverLastText)),\"strictGuard\":\(strictGuard ? "true" : "false"),\"expectedPath\":\(jsonString(expectedPath)),\"sessionGen\":\(sessionGen),\"baselineMessageIdsOverride\":\(baselineMessageIdsOverride.map { jsonString($0) } ?? "null"),\"confirmedNewThreadPath\":\(jsonString(confirmedNewThreadPath))}"
+  static func buildGroupSendJs(adapter: SiteAdapterConfig, jobId: String, promptText: String, attachments: [GroupChatAttachment] = [], recoverOnly: Bool = false, recoverLastText: String = "", strictGuard: Bool = false, expectedPath: String = "", sessionGen: Int = 0, baselineMessageIdsOverride: [String]? = nil, confirmedNewThreadPath: String = "", priorRowId: String = "", priorRowRole: String = "") -> String {
+    let payloadJson = "{\"adapter\":\(jsonString(adapter)),\"jobId\":\(jsonString(jobId)),\"promptText\":\(jsonString(promptText)),\"attachments\":\(jsonString(attachments)),\"recoverOnly\":\(recoverOnly ? "true" : "false"),\"recoverLastText\":\(jsonString(recoverLastText)),\"strictGuard\":\(strictGuard ? "true" : "false"),\"expectedPath\":\(jsonString(expectedPath)),\"sessionGen\":\(sessionGen),\"baselineMessageIdsOverride\":\(baselineMessageIdsOverride.map { jsonString($0) } ?? "null"),\"confirmedNewThreadPath\":\(jsonString(confirmedNewThreadPath)),\"priorRow\":{\"id\":\(jsonString(priorRowId)),\"role\":\(jsonString(priorRowRole))}}"
     return #"""
     (() => {
       try {
@@ -2691,6 +2691,11 @@ enum MuseScripts {
           try { if (jobRec.observer) jobRec.observer.disconnect(); } catch (_) {}
           delete window.__museGroupJobs[jobId];
           return JSON.stringify({ ok: false, status: 'retry_soon', error: '已绑定会话历史尚未加载，等待历史行出现后再发送' });
+        }
+        if (strictGuard && __args.priorRow && __args.priorRow.id && !baselineMessageIds.includes(__args.priorRow.id)) {
+          try { if (jobRec.observer) jobRec.observer.disconnect(); } catch (_) {}
+          delete window.__museGroupJobs[jobId];
+          return JSON.stringify({ ok: false, status: 'retry_soon', error: '上次已确认尾行尚未出现，等待历史到齐后再发送' });
         }
         const preInjectBlocked = submitBlockedReason();
         if (preInjectBlocked) {
@@ -3244,7 +3249,7 @@ enum MuseScripts {
           return (h >>> 0).toString(16);
         };
         const maskThreadId = (id) => id ? (id.slice(0, 4) + '…' + id.slice(-2)) : '';
-        const diagState = { stillUnsent: null, candidateAllowed: null, mismatchReason: '', generating: null, composerHasPrompt: null, anchorEvidence: anchorPreEvidence, userTurnFound: false, newThreadCreated: Boolean(currentThreadId && (!job.startThreadId || currentThreadId !== job.startThreadId)), statusTextKind: 'none', sendStage: 'poll', deliveryEvidence: 'none', pollutionGuard: anchorOverride ? 'anchor_override_no_bound_id' : 'thread_id_lock', candidateSourceThreadIdMasked: '', boundStale: false, captureRejectedReason: '', recoveryStage: 'none', blockedStreamingUpdate: false, assistantTurnPresent: false, sendingStatusMs: 0, lastCandidateProgressMs: 0 };
+        const diagState = { stillUnsent: null, candidateAllowed: null, mismatchReason: '', generating: null, composerHasPrompt: null, anchorEvidence: anchorPreEvidence, userTurnFound: false, newThreadCreated: Boolean(currentThreadId && (!job.startThreadId || currentThreadId !== job.startThreadId)), statusTextKind: 'none', sendStage: 'poll', deliveryEvidence: 'none', pollutionGuard: anchorOverride ? 'anchor_override_no_bound_id' : 'thread_id_lock', candidateSourceThreadIdMasked: '', boundStale: false, captureRejectedReason: '', recoveryStage: 'none', blockedStreamingUpdate: false, assistantTurnPresent: false, sendingStatusMs: 0, lastCandidateProgressMs: 0, tailRowId: '', tailRowRole: '' };
         const makeDiag = (signals, stableMs, anchorConfirmed) => ({
           urlMatch,
           urlMismatch: urlMatch === false,
@@ -3277,6 +3282,7 @@ enum MuseScripts {
           mismatchReason: diagState.mismatchReason,
           signals: signals || [],
           stableMs: Math.round(stableMs || 0),
+          tailRowId: diagState.tailRowId, tailRowRole: diagState.tailRowRole,
           candidateLength: (job.lastText || '').length,
           candidateHash: job.lastText ? hashText(job.lastText) : '',
           sendStage: diagState.sendStage,
@@ -3843,7 +3849,7 @@ enum MuseScripts {
           const seen = new Set();
           for (const el of searchRoot.querySelectorAll('[data-message-id], [data-message-role]')) {
             const id = el.getAttribute('data-message-id');
-            if (id && seen.has(id)) continue;
+            if (id && seen.has(id)) return null;
             if (id) seen.add(id);
             messageRows.push({ id, role: (el.getAttribute('data-message-role') || '').toLowerCase(), el });
           }
@@ -3857,7 +3863,8 @@ enum MuseScripts {
             start = pos + 1;
           }
           if (job.pinnedUserEl || job.pinnedUserId) {
-            const pinned = messageRows.find(r => r.el === job.pinnedUserEl || (job.pinnedUserId && r.id === job.pinnedUserId));
+            const pinnedIdx = messageRows.findIndex(r => r.el === job.pinnedUserEl || (job.pinnedUserId && r.id === job.pinnedUserId));
+            const pinned = pinnedIdx >= start ? messageRows[pinnedIdx] : null;
             if (!pinned || pinned.role !== 'user') return null;
             const pinParas = Array.from(pinned.el.querySelectorAll('p'));
             const pinBody = pinParas.length ? pinParas.map(getNodeText).join(' ') : getNodeText(pinned.el);
@@ -4103,6 +4110,7 @@ enum MuseScripts {
         }
 
         if (candidateText) diagState.candidateSourceThreadIdMasked = maskThreadId(currentThreadId);
+        try { const tailRows = searchRoot.querySelectorAll('[data-message-id][data-message-role]'); const lastRow = tailRows[tailRows.length - 1]; if (lastRow) { diagState.tailRowId = lastRow.getAttribute('data-message-id') || ''; diagState.tailRowRole = (lastRow.getAttribute('data-message-role') || '').toLowerCase(); } } catch (_) {}
         const cleanupJob = () => {
           if (job && job.observer) { try { job.observer.disconnect(); } catch (_) {} }
           delete window.__museGroupJobs[jobId];

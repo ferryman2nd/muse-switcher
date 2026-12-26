@@ -369,7 +369,32 @@ describe("strict send history gate", () => {
     check([[h, u, a, gap, b]]);
     check([[h, u, gap, b]]);
     check([[h, u, a], [h, u, a, v, b], [h, v, b]]);
+    const collision = row("u", "user", "different");
+    check([[h, u], [h, u, collision, b], [h, u, v, b]]);
+    const prior = row("h", "assistant", "OTHER-OLD");
+    check([[prior, u], [u, prior], [prior, u]]);
   });
+});
+
+describe("retry requires previous confirmed tail", () => {
+  for (const ready of [false, true]) {
+    it("ready=" + ready, async () => {
+      const w = makeWorld();
+      const rows = (ready ? ["a0", "a1"] : ["a0"]).map(id => {
+        const r = makeEl("div", { width: 450, height: 40 });
+        r.attrs["data-message-id"] = id;
+        r.attrs["data-message-role"] = "assistant";
+        return r;
+      });
+      w.sandbox.document.querySelector("main").querySelectorAll = (sel: string) =>
+        sel.includes("data-message-id") ? rows : [];
+      const result = w.runSend({ priorRow: { id: "a1", role: "assistant" } });
+      await w.flush();
+      w.advance(1500);
+      assert.equal(w.sendBtn.clicks, ready ? 1 : 0);
+      if (!ready) assert.equal(result.status, "retry_soon");
+    });
+  }
 });
 
 describe("PoC strict group send guard", () => {
