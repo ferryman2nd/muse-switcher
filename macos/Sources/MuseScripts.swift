@@ -2534,6 +2534,17 @@ enum MuseScripts {
           return count;
         };
         const baselineStatusBusyCount = countStatusBusyWords();
+        const baselineMessageIds = (() => {
+          const ids = []; const seen = new Set();
+          try {
+            for (const el of getSearchRoot().querySelectorAll('[data-message-id][data-message-role]')) {
+              const id = el.getAttribute('data-message-id');
+              if (!id || seen.has(id)) continue;
+              seen.add(id); ids.push(id);
+            }
+          } catch (_) {}
+          return ids;
+        })();
         const baselinePromptSigNodeCount = (() => {
           const asstSel = '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant" i]';
           const needleP = promptNeedle.length > 24 ? promptNeedle.slice(0, 24) : promptNeedle;
@@ -2593,7 +2604,7 @@ enum MuseScripts {
           lastBaselineEl,
           baselineMainText, baselineMainNorm, baselineBlockNorms,
           baselineLines: new Set(baselineMainText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)),
-          baselineMarkerCount, baselineNeedleCount, baselineHeadCount, baselineStatusBusyCount, baselinePromptSigNodeCount,
+          baselineMarkerCount, baselineNeedleCount, baselineHeadCount, baselineStatusBusyCount, baselinePromptSigNodeCount, baselineMessageIds,
           netStartSeq: (window.__museNet && window.__museNet.seq) || 0,
           netStartAt: Date.now(), startedAt: Date.now(), lastDomMutAt: Date.now(),
           observer: null, lastText: '', lastChangedAt: Date.now(), lockedThreadPath: '', cancelled: false, submitted: false, strictGuard, expectedPath, sessionGen, startPath: location.pathname || '', startThreadId: (() => { const m = (location.pathname || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/); const id = m ? m[1] : ''; return /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(id) ? '' : id; })()
@@ -2639,6 +2650,22 @@ enum MuseScripts {
             jobRec.baselineNeedleCount = 0;
             jobRec.baselineHeadCount = 0;
             jobRec.baselinePromptSigNodeCount = 0;
+            jobRec.baselineMessageIds = (() => {
+              const rows = []; const seen = new Set();
+              try {
+                for (const el of getSearchRoot().querySelectorAll('[data-message-id][data-message-role]')) {
+                  const id = el.getAttribute('data-message-id');
+                  if (!id || seen.has(id)) continue;
+                  seen.add(id);
+                  rows.push({ id, role: (el.getAttribute('data-message-role') || '').toLowerCase(), el });
+                }
+              } catch (_) {}
+              let cut = rows.length;
+              for (let i = rows.length - 1; i >= 0; i--) {
+                if (rows[i].role === 'user' && getNodeText(rows[i].el).includes(promptNeedle)) { cut = i; break; }
+              }
+              return rows.slice(0, cut).map((r) => r.id);
+            })();
             jobRec.lastText = recoverLastText || '';
             jobRec.lastChangedAt = Date.now();
             jobRec.lockedThreadPath = /\/(?:c|chat|thread|s)\/(?:new|new-chat|new_chat|create|draft|undefined|null)(?:\/|$)/i.test(location.pathname || '') ? '' : (location.pathname || '');
@@ -3914,8 +3941,27 @@ enum MuseScripts {
         // Strict: needle/head/marker counts can be triggered by the
         // previous reply quoting the prompt; only a non-baseline new
         // user-turn node proves this round was established.
-        const strictNewTurn = Boolean(userTurnBox) && !isAssistantNode(userTurnBox)
-          && promptSigNodeCount > (job.baselinePromptSigNodeCount || 0);
+        const messageRows = (() => {
+          const rows = []; const seen = new Set();
+          try {
+            for (const el of searchRoot.querySelectorAll('[data-message-id][data-message-role]')) {
+              const id = el.getAttribute('data-message-id');
+              if (!id || seen.has(id)) continue;
+              seen.add(id);
+              rows.push({ id, role: (el.getAttribute('data-message-role') || '').toLowerCase(), el });
+            }
+          } catch (_) {}
+          return rows;
+        })();
+        const baselineIds = new Set(job.baselineMessageIds || []);
+        const baselineTailIdx = messageRows.reduce((acc, r, i) => baselineIds.has(r.id) ? i : acc, -1);
+        const newUserRow = [...messageRows].reverse().find((r) => r.role === 'user' && !baselineIds.has(r.id)
+          && messageRows.indexOf(r) > baselineTailIdx && matchesPromptSig(getNodeText(r.el))) || null;
+        if (job.strictGuard && newUserRow) userTurnBox = newUserRow.el;
+        const strictNewTurn = messageRows.length > 0
+          ? Boolean(newUserRow)
+          : (Boolean(userTurnBox) && !isAssistantNode(userTurnBox)
+            && promptSigNodeCount > (job.baselinePromptSigNodeCount || 0));
         const newTurnOk = job.strictGuard ? strictNewTurn : hasNewUserTurn;
         const candidateAllowed = urlOnlyOk || (staleBoundRecovery && (!job.strictGuard || strictNewTurn)) || ((job.strictGuard ? strictNewTurn : (anchorConfirmed || hasNewUserTurn)) && anchorThreadOk);
         if (!candidateAllowed) { diagState.pollutionGuard = 'blocked_streaming_update'; diagState.blockedStreamingUpdate = true; }
@@ -4006,7 +4052,7 @@ enum MuseScripts {
             }
           }
 
-          if (!candidateText) {
+          if (!candidateText && !(job.strictGuard && messageRows.length > 0)) {
             let sliceStart = -1;
             if (((job.strictGuard ? strictNewTurn : hasNewMarker) || urlOnlyOk) && markerIdx >= 0) sliceStart = markerIdx + endMarker.length;
             else if (((job.strictGuard ? strictNewTurn : hasNewNeedle) || urlOnlyOk) && needleIdx >= 0) sliceStart = needleIdx + job.promptNeedle.length;
@@ -4016,7 +4062,7 @@ enum MuseScripts {
             }
           }
 
-          if (!candidateText) {
+          if (!candidateText && !job.strictGuard) {
             for (let i = poolNet.length - 1; i >= 0; i--) {
               const nt = cleanChrome((poolNet[i].text || '').trim());
               if (nt && !isSameAsPrompt(nt) && !isOldBaselineText(nt)) { candidateText = nt; break; }

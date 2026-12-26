@@ -284,7 +284,7 @@ describe("PoC poll new-turn gate (retry attribution)", () => {
     assert.ok(poll.includes("const urlOnlyOk = urlMatch === true && !job.strictGuard;"));
   });
   it("strict sampling requires prompt-signature sequence growth", () => {
-    assert.ok(poll.includes("promptSigNodeCount > (job.baselinePromptSigNodeCount || 0)"));
+    assert.ok(poll.includes("!baselineIds.has(r.id)")); assert.ok(swift.includes("baselineMessageIds"));
     assert.ok(poll.includes("job.strictGuard ? strictNewTurn"));
     assert.ok(swift.includes("baselinePromptSigNodeCount"));
   });
