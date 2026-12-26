@@ -2605,6 +2605,7 @@ enum MuseScripts {
           baselineMainText, baselineMainNorm, baselineBlockNorms,
           baselineLines: new Set(baselineMainText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)),
           baselineMarkerCount, baselineNeedleCount, baselineHeadCount, baselineStatusBusyCount, baselinePromptSigNodeCount, baselineMessageIds,
+          baselineTailEl: (() => { try { const rows = getSearchRoot().querySelectorAll('[data-message-id][data-message-role]'); return rows.length ? rows[rows.length - 1] : null; } catch (_) { return null; } })(),
           netStartSeq: (window.__museNet && window.__museNet.seq) || 0,
           netStartAt: Date.now(), startedAt: Date.now(), lastDomMutAt: Date.now(),
           observer: null, lastText: '', lastChangedAt: Date.now(), lockedThreadPath: '', cancelled: false, submitted: false, strictGuard, expectedPath, sessionGen, startPath: location.pathname || '', startThreadId: (() => { const m = (location.pathname || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/); const id = m ? m[1] : ''; return /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(id) ? '' : id; })()
@@ -2653,6 +2654,7 @@ enum MuseScripts {
             jobRec.baselineMessageIds = Array.isArray(__args.baselineMessageIdsOverride)
               ? __args.baselineMessageIdsOverride.slice()
               : baselineMessageIds.slice();
+            if (Array.isArray(__args.baselineMessageIdsOverride)) jobRec.baselineTailEl = null;
             jobRec.lastText = recoverLastText || '';
             jobRec.lastChangedAt = Date.now();
             jobRec.lockedThreadPath = /\/(?:c|chat|thread|s)\/(?:new|new-chat|new_chat|create|draft|undefined|null)(?:\/|$)/i.test(location.pathname || '') ? '' : (location.pathname || '');
@@ -3942,8 +3944,16 @@ enum MuseScripts {
         })();
         const baselineIds = new Set(job.baselineMessageIds || []);
         const baselineTailIdx = messageRows.reduce((acc, r, i) => baselineIds.has(r.id) ? i : acc, -1);
-        const newUserRow = [...messageRows].reverse().find((r) => r.role === 'user' && !baselineIds.has(r.id)
-          && messageRows.indexOf(r) > baselineTailIdx && matchesPromptSig(getNodeText(r.el))) || null;
+        const afterTailNode = (el) => {
+          const tail = job.baselineTailEl;
+          if (!tail || !tail.isConnected) return true;
+          if (el === tail || tail.contains(el)) return false;
+          try { return Boolean(tail.compareDocumentPosition(el) & 4); } catch (_) { return false; }
+        };
+        const baselineIdList = job.baselineMessageIds || [];
+        const baselineTailMissing = baselineIdList.length > 0 && !messageRows.some((r) => r.id === baselineIdList[baselineIdList.length - 1]);
+        const newUserRow = baselineTailMissing ? null : messageRows.find((r, i) => r.role === 'user' && !baselineIds.has(r.id)
+          && i > baselineTailIdx && afterTailNode(r.el) && matchesPromptSig(getNodeText(r.el))) || null;
         if (job.strictGuard && newUserRow) userTurnBox = newUserRow.el;
         const strictNewTurn = Boolean(newUserRow);
         const newTurnOk = job.strictGuard ? strictNewTurn : hasNewUserTurn;
