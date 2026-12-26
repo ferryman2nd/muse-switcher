@@ -329,6 +329,49 @@ describe("PoC poll new-turn gate (retry attribution)", () => {
   });
 });
 
+describe("strict send history gate", () => {
+  for (const scenario of ["loading", "created", "unknown"]) {
+    it("strict send " + scenario, async () => {
+      const w = makeWorld();
+      const article = makeEl("article", { width: 450, height: 40 });
+      article.innerText = "正在加载历史消息，请稍候";
+      w.sandbox.document.querySelector("main").querySelectorAll = (sel: string) =>
+        scenario === "loading" && sel.includes("article") ? [article] : [];
+      const res = w.runSend(scenario === "created" ? { confirmedNewThreadPath: "/thread/side" } : {});
+      await w.flush();
+      w.advance(1500);
+      assert.equal(w.sendBtn.clicks, scenario === "created" ? 1 : 0);
+      if (scenario !== "created") assert.equal(res.status, "retry_soon");
+    });
+  }
+  it("cross-frame boundary and pinned identity", () => {
+    const poll = swift.slice(swift.indexOf("static func buildGroupPollJs"));
+    const pick = poll.slice(poll.indexOf("const messageRows = [];"), poll.indexOf("const strictNewTurn ="));
+    const take = poll.slice(poll.indexOf("if (candidateAllowed && job.strictGuard && newUserRow)"),
+      poll.indexOf("} else if (candidateAllowed)")) + "}";
+    const run = new vm.Script(pick + "\nlet candidateText = '';\n" + take + "\n[newUserRow?.id, candidateText]");
+    const row = (id: any, role: string, text: string) => ({ id, role, text, querySelectorAll: () => [],
+      getAttribute: (k: string) => k === "data-message-id" ? id : role, querySelector() { return this; } });
+    const h = row("h", "assistant", "old"), u = row("u", "user", "Swift"), a = row("a", "assistant", "FIRST");
+    const v = row("v", "user", "Swift"), b = row("b", "assistant", "OTHER"), gap = row(null, "user", "different");
+    const check = (frames: any[][]) => {
+      const job: any = { strictGuard: true, baselineMessageIds: ["h"] };
+      for (const rows of frames) {
+        const [id, text] = run.runInNewContext({ job, window: {}, currentThreadId: "t", candidateAllowed: true,
+          promptNormWs: "Swift", getNodeText: (e: any) => e.text, normWs: (t: string) => t, cleanChrome: (t: string) => t,
+          isBaselineNode: (e: any) => e === h,
+          searchRoot: { querySelectorAll: (sel: string) => rows.filter((e: any) => e.id || sel.includes("data-message-role")) } });
+        assert.notEqual(id, "v");
+        assert.ok(!String(text).includes("OTHER"), String(text));
+        if (rows.includes(a)) assert.equal(text, "FIRST");
+      }
+    };
+    check([[h, u, a, gap, b]]);
+    check([[h, u, gap, b]]);
+    check([[h, u, a], [h, u, a, v, b], [h, v, b]]);
+  });
+});
+
 describe("PoC strict group send guard", () => {
   it("submits exactly once and never falls back to Enter", async () => {
     const w = makeWorld();

@@ -2236,8 +2236,8 @@ enum MuseScripts {
 """#.replacingOccurrences(of: "__PAYLOAD__", with: payloadJson)
   }
 
-  static func buildGroupSendJs(adapter: SiteAdapterConfig, jobId: String, promptText: String, attachments: [GroupChatAttachment] = [], recoverOnly: Bool = false, recoverLastText: String = "", strictGuard: Bool = false, expectedPath: String = "", sessionGen: Int = 0, baselineMessageIdsOverride: [String]? = nil) -> String {
-    let payloadJson = "{\"adapter\":\(jsonString(adapter)),\"jobId\":\(jsonString(jobId)),\"promptText\":\(jsonString(promptText)),\"attachments\":\(jsonString(attachments)),\"recoverOnly\":\(recoverOnly ? "true" : "false"),\"recoverLastText\":\(jsonString(recoverLastText)),\"strictGuard\":\(strictGuard ? "true" : "false"),\"expectedPath\":\(jsonString(expectedPath)),\"sessionGen\":\(sessionGen),\"baselineMessageIdsOverride\":\(baselineMessageIdsOverride.map { jsonString($0) } ?? "null")}"
+  static func buildGroupSendJs(adapter: SiteAdapterConfig, jobId: String, promptText: String, attachments: [GroupChatAttachment] = [], recoverOnly: Bool = false, recoverLastText: String = "", strictGuard: Bool = false, expectedPath: String = "", sessionGen: Int = 0, baselineMessageIdsOverride: [String]? = nil, confirmedNewThreadPath: String = "") -> String {
+    let payloadJson = "{\"adapter\":\(jsonString(adapter)),\"jobId\":\(jsonString(jobId)),\"promptText\":\(jsonString(promptText)),\"attachments\":\(jsonString(attachments)),\"recoverOnly\":\(recoverOnly ? "true" : "false"),\"recoverLastText\":\(jsonString(recoverLastText)),\"strictGuard\":\(strictGuard ? "true" : "false"),\"expectedPath\":\(jsonString(expectedPath)),\"sessionGen\":\(sessionGen),\"baselineMessageIdsOverride\":\(baselineMessageIdsOverride.map { jsonString($0) } ?? "null"),\"confirmedNewThreadPath\":\(jsonString(confirmedNewThreadPath))}"
     return #"""
     (() => {
       try {
@@ -2687,7 +2687,7 @@ enum MuseScripts {
           if (!composer.isConnected) return 'composer_gone';
           return '';
         };
-        if (strictGuard && threadIdOf(expectedPath || '') && baselineMessageIds.length === 0 && baselineBlocks.length === 0) {
+        if (strictGuard && threadIdOf(expectedPath || '') && baselineMessageIds.length === 0 && !(__args.confirmedNewThreadPath && routeMatches(__args.confirmedNewThreadPath, expectedPath) && routeMatches(__args.confirmedNewThreadPath, location.pathname || ''))) {
           try { if (jobRec.observer) jobRec.observer.disconnect(); } catch (_) {}
           delete window.__museGroupJobs[jobId];
           return JSON.stringify({ ok: false, status: 'retry_soon', error: '已绑定会话历史尚未加载，等待历史行出现后再发送' });
@@ -3841,10 +3841,10 @@ enum MuseScripts {
         const messageRows = [];
         const resolveStrictTurn = () => {
           const seen = new Set();
-          for (const el of searchRoot.querySelectorAll('[data-message-id]')) {
+          for (const el of searchRoot.querySelectorAll('[data-message-id], [data-message-role]')) {
             const id = el.getAttribute('data-message-id');
-            if (!id || seen.has(id)) return null;
-            seen.add(id);
+            if (id && seen.has(id)) continue;
+            if (id) seen.add(id);
             messageRows.push({ id, role: (el.getAttribute('data-message-role') || '').toLowerCase(), el });
           }
           const base = job.baselineMessageIds;
@@ -3856,13 +3856,24 @@ enum MuseScripts {
             if (pos < 0) return null;
             start = pos + 1;
           }
+          if (job.pinnedUserEl || job.pinnedUserId) {
+            const pinned = messageRows.find(r => r.el === job.pinnedUserEl || (job.pinnedUserId && r.id === job.pinnedUserId));
+            if (!pinned || pinned.role !== 'user') return null;
+            const pinParas = Array.from(pinned.el.querySelectorAll('p'));
+            const pinBody = pinParas.length ? pinParas.map(getNodeText).join(' ') : getNodeText(pinned.el);
+            if (!(promptNormWs && normWs(pinBody) === promptNormWs)) return null;
+            job.pinnedUserEl = pinned.el; if (pinned.id) job.pinnedUserId = pinned.id;
+            return pinned;
+          }
           for (let i = start; i < messageRows.length; i++) {
             const row = messageRows[i];
             if (row.role === 'assistant') continue;
-            if (row.role !== 'user' || base.includes(row.id) || isBaselineNode(row.el)) return null;
+            if (row.role !== 'user' || !row.id || base.includes(row.id) || isBaselineNode(row.el)) return null;
             const paragraphs = Array.from(row.el.querySelectorAll('p'));
             const body = paragraphs.length ? paragraphs.map(getNodeText).join(' ') : getNodeText(row.el);
-            return promptNormWs && normWs(body) === promptNormWs ? row : null;
+            if (!(promptNormWs && normWs(body) === promptNormWs)) return null;
+            job.pinnedUserEl = row.el; job.pinnedUserId = row.id;
+            return row;
           }
           return null;
         };

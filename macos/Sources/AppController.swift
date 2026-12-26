@@ -5436,6 +5436,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         .first(where: { $0.member == member.key })
         .flatMap { GroupThreadHelper.normalizeGroupThreadUrl($0.threadUrl, patterns: adapter.threadUrlPatterns) }
       var expectedNewThread = false
+      var confirmedNewThreadPath = ""
       let pocMuseMember = POC_GROUP_WEBVIEW_ENABLED && member.key.kind == "muse"
       // PoC: a Muse member always requires target-site + side-chat
       // confirmation; a non-Muse landing page must not skip the gate.
@@ -5528,10 +5529,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         if sideChatFailReason.isEmpty {
           if let adopted = GroupThreadHelper.canAdoptCurrentEmptyThread(probe: probe, patterns: adapter.threadUrlPatterns) {
             boundThreadUrl = adopted
+            confirmedNewThreadPath = URL(string: adopted)?.path ?? ""
             saveThreadBinding(adopted)
             sideChatConfirmed = true
           } else {
             let beforeFormal = GroupThreadHelper.probeThreadUrl(probe: probe, patterns: adapter.threadUrlPatterns)
+            confirmedNewThreadPath = ""
             let newClickJs = MuseScripts.buildGroupNewThreadClickJs(adapter: adapter)
             for attempt in 0..<4 {
               if isCancelled() { return nil }
@@ -5555,6 +5558,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
                   let hasComp = (p2["hasComposer"] as? Bool) ?? false
                   if let newU = afterFormal, newU != beforeFormal {
                     boundThreadUrl = newU
+                    confirmedNewThreadPath = ((p2["messageNodeCount"] as? Int) ?? -1) == 0 ? (URL(string: newU)?.path ?? "") : ""
                     saveThreadBinding(newU)
                     sideChatConfirmed = true
                     break
@@ -5594,7 +5598,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments,
         strictGuard: pocMuseMember,
         expectedPath: expectedSendPath,
-        sessionGen: sessionGenAtStart
+        sessionGen: sessionGenAtStart,
+        confirmedNewThreadPath: confirmedNewThreadPath
       )
 
       var sendObj: [String: Any] = [:]
