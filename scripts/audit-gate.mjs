@@ -318,6 +318,11 @@ assert(
   "macOS AppController: dispatch carries enqueue msgGen, targeted stop verifies job generation"
 );
 
+assert(
+  macApp.includes("clickStopButton: false") && macScriptsGuard.includes("remote_stop_unproven"),
+  "macOS PoC stop is fail-closed: revokes pending jobs, never clicks page stop button (P05)"
+);
+
 console.log(`[audit:gate] ${checks.length} passed, ${errors.length} failed.`);
 if (errors.length > 0) {
   for (const e of errors) console.error("  " + e);

@@ -25,7 +25,7 @@ function extractSendJs(): string {
 
 function extractStopJs(
   cancelPending: boolean,
-  opts: { cancelJobIds?: string[]; expectedPath?: string; sessionGen?: number } = {}
+  opts: { cancelJobIds?: string[]; expectedPath?: string; sessionGen?: number; clickStopButton?: boolean } = {}
 ): string {
   const start = swift.indexOf("static func buildStopGroupWebViewJs");
   assert.ok(start >= 0, "buildStopGroupWebViewJs present");
@@ -41,7 +41,11 @@ function extractStopJs(
     )
     .replace("\\(jobIdsJson)", JSON.stringify(opts.cancelJobIds ?? []))
     .replace("\\(expectedPathJson)", JSON.stringify(opts.expectedPath ?? ""))
-    .replace("\\(sessionGen)", String(opts.sessionGen ?? -1));
+    .replace("\\(sessionGen)", String(opts.sessionGen ?? -1))
+    .replace(
+      '\\(clickStopButton ? "true" : "false")',
+      opts.clickStopButton === false ? "false" : "true"
+    );
 }
 
 const adapter = {
@@ -256,7 +260,7 @@ function makeWorld() {
 
   const runStop = (
     cancelPending = true,
-    opts: { cancelJobIds?: string[]; expectedPath?: string; sessionGen?: number } = {}
+    opts: { cancelJobIds?: string[]; expectedPath?: string; sessionGen?: number; clickStopButton?: boolean } = {}
   ) => JSON.parse(vm.runInContext(extractStopJs(cancelPending, opts), sandbox) as string);
 
   const flush = async () => {
@@ -433,6 +437,20 @@ describe("PoC strict group send guard", () => {
     stop = w.runStop(true, { cancelJobIds: ["job_f"], expectedPath: "/thread/formal", sessionGen: 0 });
     assert.equal(stop.clicked, false);
     assert.equal(w.stopBtn.clicks, 1);
+  });
+
+  it("PoC fail-closed stop never clicks the page stop button (P05)", async () => {
+    const w = makeWorld();
+    w.sandbox.__museGroupJobs = { job_p: { submitted: false, cancelled: false } };
+    w.location.pathname = "/thread/formal";
+    const stop = w.runStop(true, {
+      cancelJobIds: ["job_p"], expectedPath: "/thread/formal", sessionGen: 0, clickStopButton: false,
+    });
+    assert.equal(stop.clicked, false);
+    assert.equal(stop.blocked, "remote_stop_unproven");
+    assert.equal(stop.cancelledJobs, 1);
+    assert.equal(w.stopBtn.clicks, 0);
+    assert.equal(w.sandbox.__museGroupJobs.job_p.cancelled, true);
   });
 
   it("stop after submit still clicks the stop button", async () => {

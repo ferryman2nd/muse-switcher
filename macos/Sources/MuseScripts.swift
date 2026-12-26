@@ -2850,7 +2850,7 @@ enum MuseScripts {
 """#.replacingOccurrences(of: "__PAYLOAD__", with: payloadJson)
   }
 
-  static func buildStopGroupWebViewJs(adapter: SiteAdapterConfig, cancelPendingGroupJobs: Bool = false, cancelJobIds: [String] = [], expectedPath: String = "", sessionGen: Int = -1) -> String {
+  static func buildStopGroupWebViewJs(adapter: SiteAdapterConfig, cancelPendingGroupJobs: Bool = false, cancelJobIds: [String] = [], expectedPath: String = "", sessionGen: Int = -1, clickStopButton: Bool = true) -> String {
     let aJson = jsonString(adapter)
     let jobIdsJson = jsonString(cancelJobIds)
     let expectedPathJson = jsonString(expectedPath)
@@ -2897,6 +2897,12 @@ enum MuseScripts {
           || sessionGen > window.__museInvalidatedThroughGen;
         if (!routeOk || !sessionOk) {
           return JSON.stringify({ clicked: false, cancelledJobs, blocked: !routeOk ? 'route_changed' : 'session_invalidated' });
+        }
+        if (!(\(clickStopButton ? "true" : "false"))) {
+          // Real-account P05: a page stop click cannot be proven scoped to
+          // this side-chat task (it interrupted the main chat instead).
+          // Fail closed: pending job already revoked above, never click.
+          return JSON.stringify({ clicked: false, cancelledJobs, blocked: 'remote_stop_unproven' });
         }
         const isVis = (el) => {
           if (!el || !el.isConnected) return false;
