@@ -381,7 +381,7 @@ describe("confirmed tail cross-frame", () => {
     const poll = swift.slice(swift.indexOf("static func buildGroupPollJs"));
     const pick = poll.slice(poll.indexOf("const messageRows = [];"), poll.indexOf("const strictNewTurn ="));
     const tail = poll.slice(poll.indexOf("try { if (urlMatch !== false"), poll.indexOf("const cleanupJob"));
-    const run = new vm.Script(pick + "\nconst strictNewTurn = Boolean(newUserRow);\n" + tail + "\n[job.confirmedTail?.id, job.confirmedTail?.role]");
+    const run = new vm.Script(pick + "\nconst strictNewTurn = Boolean(newUserRow);\n" + tail + "\n[diagState.tailRowId, diagState.tailRowRole]");
     const row = (id: any, role: string, text: string) => ({ id, role, text, querySelectorAll: () => [],
       getAttribute: (k: string) => k === "data-message-id" ? id : role, querySelector() { return this; } });
     const notice = row("notice", "assistant", "old"), u = row("u1", "user", "Swift");

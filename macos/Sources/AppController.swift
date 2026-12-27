@@ -60,6 +60,14 @@ private final class WeakSpaceBridgeHandler: NSObject, WKScriptMessageHandler {
 }
 
 @MainActor
+final class PocMainWindow: NSWindow {
+  var isGroupView: ((NSResponder?) -> Bool)?
+  override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    if let isGroupView, isGroupView(responder) { return false }
+    return super.makeFirstResponder(responder)
+  }
+}
+
 final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
   let accountId: String
   let role: WarmMuseViewRole
@@ -1344,12 +1352,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private func setupMainWindow() {
     let rect = NSRect(x: 0, y: 0, width: 1360, height: 880)
-    window = NSWindow(
+    window = (POC_GROUP_WEBVIEW_ENABLED ? PocMainWindow(
       contentRect: rect,
       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
       backing: .buffered,
       defer: false
-    )
+    ) : NSWindow(
+      contentRect: rect,
+      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+      backing: .buffered,
+      defer: false
+    ))
+    if let pocWindow = window as? PocMainWindow {
+      pocWindow.isGroupView = { [weak self] responder in
+        guard let self, let view = responder as? NSView else { return false }
+        return self.groupPool.values.contains { entry in
+          view === entry.webView || view.isDescendant(of: entry.webView)
+        }
+      }
+    }
     window.title = "Muse Switcher"
     window.titleVisibility = .hidden
     window.titlebarAppearsTransparent = true
