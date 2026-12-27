@@ -1724,7 +1724,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   /// their cancellation check trips before any further send/write/bind/stop.
   private func invalidateAccountSession(_ accountId: String) {
     if lastBackgroundInvalidatedGen[accountId] == (accountSessionGen[accountId] ?? 0) { return }
-    lastBackgroundInvalidatedGen[accountId] = accountSessionGen[accountId] ?? 0
+    lastBackgroundInvalidatedGen[accountId] = (accountSessionGen[accountId] ?? 0) + 1
     removeGroupEntry(accountId)
     accountSessionGen[accountId, default: 0] += 1
     // Old in-flight messages must not stay "sending": a later skip/reroute
