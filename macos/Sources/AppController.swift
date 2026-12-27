@@ -5673,8 +5673,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let isTransient = (pObj["transient"] as? Bool) ?? false
         let txt = ((pObj["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let diag = pObj["diag"] as? [String: Any]
-        if pocMuseMember, (diag?["urlMatch"] as? Bool) == true, let tailId = diag?["tailRowId"] as? String, !tailId.isEmpty {
-          confirmedTailRowByBinding["\(groupId)|\(member.key.id)|\(GroupThreadHelper.threadIdFromUrl("https://muse.ai" + expectedSendPath) ?? expectedSendPath)"] = (id: tailId, role: (diag?["tailRowRole"] as? String) ?? "", gen: sessionGenAtStart)
+        if pocMuseMember, (diag?["urlMatch"] as? Bool) == true, let tailId = diag?["tailRowId"] as? String, !tailId.isEmpty,
+           let formalId = (diag?["jsThreadId"] as? String), !formalId.isEmpty {
+          confirmedTailRowByBinding["\(groupId)|\(member.key.id)|\(formalId)"] = (id: tailId, role: (diag?["tailRowRole"] as? String) ?? "", gen: sessionGenAtStart)
         }
         let jsLocationHref = diag?["locationHref"] as? String
         let jsThreadIdRaw = diag?["jsThreadId"] as? String
