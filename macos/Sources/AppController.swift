@@ -2057,6 +2057,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   func probeAccountView(_ accountId: String, forceQuota: Bool, customWebView: WKWebView? = nil) async {
     guard let targetWv = customWebView ?? warmPool[accountId]?.webView,
           store.accounts.contains(where: { $0.id == accountId }) else { return }
+    let probeGenAtStart = accountSessionGen[accountId] ?? 0
 
     let warmEntryForWake = (customWebView == nil && forceQuota) ? warmPool[accountId] : nil
     if let warmEntryForWake, warmEntryForWake.bgSuspended {
@@ -2087,10 +2088,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
     }
 
-    guard let raw = (try? await targetWv.evaluateJavaScript(MuseScripts.identityProbeJs)) as? String,
+    guard let raw = (try? await targetWv.evaluateJavaScript((POC_GROUP_WEBVIEW_ENABLED ? "window.__musePocGroupWebView = true; " : "") + MuseScripts.identityProbeJs)) as? String,
           let data = raw.data(using: .utf8),
           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let idx = store.accounts.firstIndex(where: { $0.id == accountId }) else { return }
+    if customWebView == nil, warmPool[accountId]?.webView !== targetWv { return }
+    if (accountSessionGen[accountId] ?? 0) != probeGenAtStart { return }
 
     var changed = false
     var transientChanged = false
@@ -5694,6 +5697,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let isTransient = (pObj["transient"] as? Bool) ?? false
         let txt = ((pObj["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let diag = pObj["diag"] as? [String: Any]
+        if pocMuseMember, (diag?["authInvalid"] as? Bool) == true {
+          invalidateAccountSession(member.key.id)
+          return nil
+        }
         if pocMuseMember, (diag?["urlMatch"] as? Bool) != false, let tailId = diag?["tailRowId"] as? String, !tailId.isEmpty,
            let formalId = (diag?["jsThreadId"] as? String), !formalId.isEmpty {
           let tailKey = "\(groupId)|\(member.key.id)|\(formalId)"
