@@ -1723,6 +1723,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   /// dedicated group view. In-flight turns captured the old generation, so
   /// their cancellation check trips before any further send/write/bind/stop.
   private func invalidateAccountSession(_ accountId: String) {
+    if lastBackgroundInvalidatedGen[accountId] == (accountSessionGen[accountId] ?? 0),
+       groupPool[accountId] == nil { return }
+    lastBackgroundInvalidatedGen[accountId] = accountSessionGen[accountId] ?? 0
     removeGroupEntry(accountId)
     accountSessionGen[accountId, default: 0] += 1
     // Old in-flight messages must not stay "sending": a later skip/reroute
