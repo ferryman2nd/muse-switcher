@@ -2456,6 +2456,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
         return
       }
+      if !invalid { lastBackgroundInvalidatedGen.removeValue(forKey: accountId) }
     }
     guard let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.lightBotStatusProbeJs)) as? String else { return }
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
