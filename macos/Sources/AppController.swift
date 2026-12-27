@@ -5673,9 +5673,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let isTransient = (pObj["transient"] as? Bool) ?? false
         let txt = ((pObj["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let diag = pObj["diag"] as? [String: Any]
-        if pocMuseMember, (diag?["urlMatch"] as? Bool) == true, let tailId = diag?["tailRowId"] as? String, !tailId.isEmpty,
+        if pocMuseMember, (diag?["urlMatch"] as? Bool) != false, let tailId = diag?["tailRowId"] as? String, !tailId.isEmpty,
            let formalId = (diag?["jsThreadId"] as? String), !formalId.isEmpty {
-          confirmedTailRowByBinding["\(groupId)|\(member.key.id)|\(formalId)"] = (id: tailId, role: (diag?["tailRowRole"] as? String) ?? "", gen: sessionGenAtStart)
+          let tailKey = "\(groupId)|\(member.key.id)|\(formalId)"
+          let tailRole = (diag?["tailRowRole"] as? String) ?? ""
+          if confirmedTailRowByBinding[tailKey]?.role != "assistant" || tailRole == "assistant" || tailId == (diag?["pinnedRowId"] as? String) {
+            confirmedTailRowByBinding[tailKey] = (id: tailId, role: tailRole, gen: sessionGenAtStart)
+          }
         }
         let jsLocationHref = diag?["locationHref"] as? String
         let jsThreadIdRaw = diag?["jsThreadId"] as? String

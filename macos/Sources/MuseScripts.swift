@@ -3249,7 +3249,7 @@ enum MuseScripts {
           return (h >>> 0).toString(16);
         };
         const maskThreadId = (id) => id ? (id.slice(0, 4) + '…' + id.slice(-2)) : '';
-        const diagState = { stillUnsent: null, candidateAllowed: null, mismatchReason: '', generating: null, composerHasPrompt: null, anchorEvidence: anchorPreEvidence, userTurnFound: false, newThreadCreated: Boolean(currentThreadId && (!job.startThreadId || currentThreadId !== job.startThreadId)), statusTextKind: 'none', sendStage: 'poll', deliveryEvidence: 'none', pollutionGuard: anchorOverride ? 'anchor_override_no_bound_id' : 'thread_id_lock', candidateSourceThreadIdMasked: '', boundStale: false, captureRejectedReason: '', recoveryStage: 'none', blockedStreamingUpdate: false, assistantTurnPresent: false, sendingStatusMs: 0, lastCandidateProgressMs: 0, tailRowId: '', tailRowRole: '' };
+        const diagState = { stillUnsent: null, candidateAllowed: null, mismatchReason: '', generating: null, composerHasPrompt: null, anchorEvidence: anchorPreEvidence, userTurnFound: false, newThreadCreated: Boolean(currentThreadId && (!job.startThreadId || currentThreadId !== job.startThreadId)), statusTextKind: 'none', sendStage: 'poll', deliveryEvidence: 'none', pollutionGuard: anchorOverride ? 'anchor_override_no_bound_id' : 'thread_id_lock', candidateSourceThreadIdMasked: '', boundStale: false, captureRejectedReason: '', recoveryStage: 'none', blockedStreamingUpdate: false, assistantTurnPresent: false, sendingStatusMs: 0, lastCandidateProgressMs: 0, tailRowId: '', tailRowRole: '', pinnedRowId: '' };
         const makeDiag = (signals, stableMs, anchorConfirmed) => ({
           urlMatch,
           urlMismatch: urlMatch === false,
@@ -3282,7 +3282,7 @@ enum MuseScripts {
           mismatchReason: diagState.mismatchReason,
           signals: signals || [],
           stableMs: Math.round(stableMs || 0),
-          tailRowId: diagState.tailRowId, tailRowRole: diagState.tailRowRole,
+          tailRowId: diagState.tailRowId, tailRowRole: diagState.tailRowRole, pinnedRowId: diagState.pinnedRowId,
           candidateLength: (job.lastText || '').length,
           candidateHash: job.lastText ? hashText(job.lastText) : '',
           sendStage: diagState.sendStage,
@@ -4110,7 +4110,7 @@ enum MuseScripts {
         }
 
         if (candidateText) diagState.candidateSourceThreadIdMasked = maskThreadId(currentThreadId);
-        try { if (urlMatch && job.pinnedUserId) { const tailRows = Array.from(searchRoot.querySelectorAll('[data-message-id][data-message-role]')); const pinIdx = tailRows.findIndex(r => r.getAttribute('data-message-id') === job.pinnedUserId); const lastRow = tailRows[tailRows.length - 1]; if (pinIdx >= 0 && lastRow && tailRows.length - 1 > pinIdx && (lastRow.getAttribute('data-message-role') || '').toLowerCase() === 'assistant') { diagState.tailRowId = lastRow.getAttribute('data-message-id') || ''; diagState.tailRowRole = (lastRow.getAttribute('data-message-role') || '').toLowerCase(); } } } catch (_) {}
+        try { if (urlMatch !== false && currentThreadId && job.pinnedUserId) { const tailRows = Array.from(searchRoot.querySelectorAll('[data-message-id][data-message-role]')); const pinIdx = tailRows.findIndex(r => r.getAttribute('data-message-id') === job.pinnedUserId); const lastRow = tailRows[tailRows.length - 1]; if (pinIdx >= 0 && lastRow && tailRows.length - 1 >= pinIdx) { const lr = (lastRow.getAttribute('data-message-role') || '').toLowerCase(); if (lr === 'assistant' && tailRows.length - 1 > pinIdx) job.confirmedTail = { id: lastRow.getAttribute('data-message-id') || '', role: lr }; else if (!job.confirmedTail) job.confirmedTail = { id: job.pinnedUserId, role: 'user' }; diagState.tailRowId = job.confirmedTail.id; diagState.tailRowRole = job.confirmedTail.role; diagState.pinnedRowId = job.pinnedUserId; } } } catch (_) {}
         const cleanupJob = () => {
           if (job && job.observer) { try { job.observer.disconnect(); } catch (_) {} }
           delete window.__museGroupJobs[jobId];
