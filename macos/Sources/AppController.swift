@@ -2446,8 +2446,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
         return
       }
+      let bgGenAtStart = accountSessionGen[accountId] ?? 0
       let invalid = (try? await entry.webView.evaluateJavaScript("Boolean(window.__museAuthCheck && window.__museAuthCheck.status === 'invalid' && (window.__museAuthCheck.failCount || 0) >= 2)")) as? Bool ?? false
-      if invalid {
+      if invalid, warmPool[accountId]?.webView === entry.webView, (accountSessionGen[accountId] ?? 0) == bgGenAtStart {
         if lastBackgroundInvalidatedGen[accountId] != (accountSessionGen[accountId] ?? 0) {
           lastBackgroundInvalidatedGen[accountId] = accountSessionGen[accountId] ?? 0
           invalidateAccountSession(accountId)
