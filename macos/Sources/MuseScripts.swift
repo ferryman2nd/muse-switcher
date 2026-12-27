@@ -2692,7 +2692,7 @@ enum MuseScripts {
           delete window.__museGroupJobs[jobId];
           return JSON.stringify({ ok: false, status: 'retry_soon', error: '已绑定会话历史尚未加载，等待历史行出现后再发送' });
         }
-        if (strictGuard && __args.priorRow && __args.priorRow.id && !baselineMessageIds.includes(__args.priorRow.id)) {
+        if (strictGuard && __args.priorRow && __args.priorRow.id && (!baselineMessageIds.includes(__args.priorRow.id) || (__args.priorRow.role && !Array.from((document.querySelector('main') || document).querySelectorAll('[data-message-id]')).some(el => el.getAttribute('data-message-id') === __args.priorRow.id && (el.getAttribute('data-message-role') || '').toLowerCase() === __args.priorRow.role)))) {
           try { if (jobRec.observer) jobRec.observer.disconnect(); } catch (_) {}
           delete window.__museGroupJobs[jobId];
           return JSON.stringify({ ok: false, status: 'retry_soon', error: '上次已确认尾行尚未出现，等待历史到齐后再发送' });
@@ -4110,7 +4110,7 @@ enum MuseScripts {
         }
 
         if (candidateText) diagState.candidateSourceThreadIdMasked = maskThreadId(currentThreadId);
-        try { const tailRows = searchRoot.querySelectorAll('[data-message-id][data-message-role]'); const lastRow = tailRows[tailRows.length - 1]; if (lastRow) { diagState.tailRowId = lastRow.getAttribute('data-message-id') || ''; diagState.tailRowRole = (lastRow.getAttribute('data-message-role') || '').toLowerCase(); } } catch (_) {}
+        try { if (urlMatch && job.pinnedUserId) { const tailRows = Array.from(searchRoot.querySelectorAll('[data-message-id][data-message-role]')); const pinIdx = tailRows.findIndex(r => r.getAttribute('data-message-id') === job.pinnedUserId); const lastRow = tailRows[tailRows.length - 1]; if (pinIdx >= 0 && lastRow && tailRows.length - 1 >= pinIdx) { diagState.tailRowId = lastRow.getAttribute('data-message-id') || ''; diagState.tailRowRole = (lastRow.getAttribute('data-message-role') || '').toLowerCase(); } } } catch (_) {}
         const cleanupJob = () => {
           if (job && job.observer) { try { job.observer.disconnect(); } catch (_) {} }
           delete window.__museGroupJobs[jobId];
