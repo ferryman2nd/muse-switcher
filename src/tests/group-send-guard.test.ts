@@ -376,6 +376,29 @@ describe("strict send history gate", () => {
   });
 });
 
+describe("confirmed tail cross-frame", () => {
+  it("next question and reorder do not overwrite tail", () => {
+    const poll = swift.slice(swift.indexOf("static func buildGroupPollJs"));
+    const pick = poll.slice(poll.indexOf("const messageRows = [];"), poll.indexOf("const strictNewTurn ="));
+    const tail = poll.slice(poll.indexOf("try { if (urlMatch !== false"), poll.indexOf("const cleanupJob"));
+    const run = new vm.Script(pick + "\nconst strictNewTurn = Boolean(newUserRow);\n" + tail + "\n[job.confirmedTail?.id, job.confirmedTail?.role]");
+    const row = (id: any, role: string, text: string) => ({ id, role, text, querySelectorAll: () => [],
+      getAttribute: (k: string) => k === "data-message-id" ? id : role, querySelector() { return this; } });
+    const notice = row("notice", "assistant", "old"), u = row("u1", "user", "Swift");
+    const a = row("a1", "assistant", "FIRST"), v = row("v", "user", "Swift"), other = row("other", "assistant", "OTHER");
+    const job: any = { strictGuard: true, baselineMessageIds: ["notice"], pinnedUserId: "u1" };
+    const frame = (rows: any[]) => run.runInNewContext({ job, window: {}, currentThreadId: "t",
+      urlMatch: true, candidateAllowed: true, promptNormWs: "Swift",
+      getNodeText: (e: any) => e.text, normWs: (t: string) => t, cleanChrome: (t: string) => t,
+      isBaselineNode: (e: any) => e === notice, diagState: {},
+      searchRoot: { querySelectorAll: (sel: string) => rows.filter((e: any) => e.id || sel.includes("data-message-role")) } });
+    assert.equal(frame([notice, u]).join("/"), "u1/user");
+    assert.equal(frame([notice, u, v, other]).join("/"), "u1/user");
+    assert.equal(frame([notice, u, a]).join("/"), "a1/assistant");
+    assert.equal(frame([notice, u]).join("/"), "a1/assistant");
+  });
+});
+
 describe("retry requires previous confirmed tail", () => {
   for (const ready of [false, true]) {
     it("ready=" + ready, async () => {
