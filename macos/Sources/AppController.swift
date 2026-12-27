@@ -1723,8 +1723,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   /// dedicated group view. In-flight turns captured the old generation, so
   /// their cancellation check trips before any further send/write/bind/stop.
   private func invalidateAccountSession(_ accountId: String) {
-    if lastBackgroundInvalidatedGen[accountId] == (accountSessionGen[accountId] ?? 0),
-       groupPool[accountId] == nil { return }
+    if lastBackgroundInvalidatedGen[accountId] == (accountSessionGen[accountId] ?? 0) { return }
     lastBackgroundInvalidatedGen[accountId] = accountSessionGen[accountId] ?? 0
     removeGroupEntry(accountId)
     accountSessionGen[accountId, default: 0] += 1
@@ -2444,7 +2443,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let path = entry.webView.url?.path.lowercased() ?? ""
       if path.hasPrefix("/login") || path.hasPrefix("/signin") {
         if lastBackgroundInvalidatedGen[accountId] != (accountSessionGen[accountId] ?? 0) {
-          lastBackgroundInvalidatedGen[accountId] = accountSessionGen[accountId] ?? 0
           invalidateAccountSession(accountId)
         }
         return
@@ -2453,7 +2451,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let invalid = (try? await entry.webView.evaluateJavaScript("Boolean(window.__museAuthCheck && window.__museAuthCheck.status === 'invalid' && (window.__museAuthCheck.failCount || 0) >= 2)")) as? Bool ?? false
       if invalid, warmPool[accountId]?.webView === entry.webView, (accountSessionGen[accountId] ?? 0) == bgGenAtStart {
         if lastBackgroundInvalidatedGen[accountId] != (accountSessionGen[accountId] ?? 0) {
-          lastBackgroundInvalidatedGen[accountId] = accountSessionGen[accountId] ?? 0
           invalidateAccountSession(accountId)
         }
         return
