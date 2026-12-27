@@ -2137,6 +2137,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         changed = true
       }
     } else if (obj["auth"] as? Bool) == true {
+      lastBackgroundInvalidatedGen.removeValue(forKey: accountId)
       if store.accounts[idx].authState != "authenticated" {
         store.accounts[idx].authState = "authenticated"
         changed = true
