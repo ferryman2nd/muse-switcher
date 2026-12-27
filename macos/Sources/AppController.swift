@@ -640,6 +640,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let msgGen: Int
   }
   private var activeGroupJobByMsg: [String: GroupJobInfo] = [:]
+  private var lastBackgroundInvalidatedGen: [String: Int] = [:]
   private var confirmedTailRowByBinding: [String: (id: String, role: String, gen: Int)] = [:]
   private var accountErrors: [String: String] = [:]
   private var accountBotStates: [String: String] = [:]
@@ -1742,7 +1743,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
       }
     }
-    if marked { emitSnapshot() }
+    if marked { persistAndEmit() }
   }
 
   /// Builds a targeted stop script for one message's job under PoC, or nil
@@ -2093,6 +2094,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let idx = store.accounts.firstIndex(where: { $0.id == accountId }) else { return }
     if customWebView == nil, warmPool[accountId]?.webView !== targetWv { return }
+    if customWebView != nil, warmPool[accountId] != nil { return }
     if (accountSessionGen[accountId] ?? 0) != probeGenAtStart { return }
 
     var changed = false
@@ -2435,6 +2437,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private func probeBackgroundBotStatus(_ accountId: String) async {
     guard let entry = warmPool[accountId], entry.ready else { return }
+    if POC_GROUP_WEBVIEW_ENABLED {
+      let path = entry.webView.url?.path.lowercased() ?? ""
+      if path.hasPrefix("/login") || path.hasPrefix("/signin") {
+        if lastBackgroundInvalidatedGen[accountId] != (accountSessionGen[accountId] ?? 0) {
+          lastBackgroundInvalidatedGen[accountId] = accountSessionGen[accountId] ?? 0
+          invalidateAccountSession(accountId)
+        }
+        return
+      }
+      let invalid = (try? await entry.webView.evaluateJavaScript("Boolean(window.__museAuthCheck && window.__museAuthCheck.status === 'invalid' && (window.__museAuthCheck.failCount || 0) >= 2)")) as? Bool ?? false
+      if invalid {
+        if lastBackgroundInvalidatedGen[accountId] != (accountSessionGen[accountId] ?? 0) {
+          lastBackgroundInvalidatedGen[accountId] = accountSessionGen[accountId] ?? 0
+          invalidateAccountSession(accountId)
+        }
+        return
+      }
+    }
     guard let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.lightBotStatusProbeJs)) as? String else { return }
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     var st = ""
