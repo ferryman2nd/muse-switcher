@@ -641,6 +641,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   }
   private var activeGroupJobByMsg: [String: GroupJobInfo] = [:]
   private var lastBackgroundInvalidatedGen: [String: Int] = [:]
+  private var lastInvalidatedAtMs: [String: Double] = [:]
   private var confirmedTailRowByBinding: [String: (id: String, role: String, gen: Int)] = [:]
   private var accountErrors: [String: String] = [:]
   private var accountBotStates: [String: String] = [:]
@@ -1725,6 +1726,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private func invalidateAccountSession(_ accountId: String) {
     if lastBackgroundInvalidatedGen[accountId] == (accountSessionGen[accountId] ?? 0) { return }
     lastBackgroundInvalidatedGen[accountId] = (accountSessionGen[accountId] ?? 0) + 1
+    lastInvalidatedAtMs[accountId] = Date().timeIntervalSince1970 * 1000
     removeGroupEntry(accountId)
     accountSessionGen[accountId, default: 0] += 1
     // Old in-flight messages must not stay "sending": a later skip/reroute
@@ -2449,7 +2451,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         return
       }
       let bgGenAtStart = accountSessionGen[accountId] ?? 0
-      let authState = (try? await entry.webView.evaluateJavaScript("window.__museAuthCheck ? (window.__museAuthCheck.status === 'invalid' && (window.__museAuthCheck.failCount || 0) >= 2 ? 'invalid' : (window.__museAuthCheck.status === 'ok' ? 'ok' : 'unknown')) : 'unknown'")) as? String ?? "unknown"
+      let authState = (try? await entry.webView.evaluateJavaScript("window.__museAuthCheck ? (window.__museAuthCheck.status === 'invalid' && (window.__museAuthCheck.failCount || 0) >= 2 ? 'invalid' : (window.__museAuthCheck.status === 'ok' && (window.__museAuthCheck.checkedAt || 0) > \(lastInvalidatedAtMs[accountId] ?? 0) ? 'ok' : 'unknown')) : 'unknown'")) as? String ?? "unknown"
       let invalid = authState == "invalid"
       if invalid, warmPool[accountId]?.webView === entry.webView, (accountSessionGen[accountId] ?? 0) == bgGenAtStart {
         if lastBackgroundInvalidatedGen[accountId] != (accountSessionGen[accountId] ?? 0) {
