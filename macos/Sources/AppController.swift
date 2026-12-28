@@ -2449,14 +2449,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         return
       }
       let bgGenAtStart = accountSessionGen[accountId] ?? 0
-      let invalid = (try? await entry.webView.evaluateJavaScript("Boolean(window.__museAuthCheck && window.__museAuthCheck.status === 'invalid' && (window.__museAuthCheck.failCount || 0) >= 2)")) as? Bool ?? false
+      let authState = (try? await entry.webView.evaluateJavaScript("window.__museAuthCheck ? (window.__museAuthCheck.status === 'invalid' && (window.__museAuthCheck.failCount || 0) >= 2 ? 'invalid' : (window.__museAuthCheck.status === 'ok' ? 'ok' : 'unknown')) : 'unknown'")) as? String ?? "unknown"
+      let invalid = authState == "invalid"
       if invalid, warmPool[accountId]?.webView === entry.webView, (accountSessionGen[accountId] ?? 0) == bgGenAtStart {
         if lastBackgroundInvalidatedGen[accountId] != (accountSessionGen[accountId] ?? 0) {
           invalidateAccountSession(accountId)
         }
         return
       }
-      if !invalid, warmPool[accountId]?.webView === entry.webView, (accountSessionGen[accountId] ?? 0) == bgGenAtStart { lastBackgroundInvalidatedGen.removeValue(forKey: accountId) }
+      if authState == "ok", warmPool[accountId]?.webView === entry.webView, (accountSessionGen[accountId] ?? 0) == bgGenAtStart { lastBackgroundInvalidatedGen.removeValue(forKey: accountId) }
     }
     guard let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.lightBotStatusProbeJs)) as? String else { return }
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
